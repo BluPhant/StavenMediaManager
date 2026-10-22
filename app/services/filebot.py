@@ -14,6 +14,7 @@ Docker socket must be mounted into the app container for `docker exec` to work:
 import logging
 import os
 import re
+import shutil
 import subprocess
 
 from ..config import settings
@@ -103,11 +104,11 @@ def _fix_permissions_tree(path: str) -> None:
                 logger.warning(f"chown failed on {p}: {exc}")
 
 
-def _plex_refresh() -> None:
+def _plex_refresh(dest_path: str | None = None) -> None:
     """Trigger a targeted Plex TV section refresh — best-effort, non-fatal."""
     try:
         from . import plex as plex_svc
-        plex_svc.refresh_tv_section()
+        plex_svc.refresh_tv_library_path(dest_path)
     except Exception as exc:
         logger.warning(f"Plex TV refresh failed (non-fatal): {exc}")
 
@@ -194,24 +195,30 @@ def run_tv_organize(job_id: int, source_path: str) -> None:
 
     # Fix permissions on the destination tree
     if existing_folder:
-        perm_root = os.path.join(settings.media_dir, "tv", existing_folder)
+        dest_path = os.path.join(settings.media_dir, "tv", existing_folder)
     else:
-        perm_root = os.path.join(settings.media_dir, "tv")
-    _fix_permissions_tree(perm_root)
+        dest_path = os.path.join(settings.media_dir, "tv")
+    _fix_permissions_tree(dest_path)
 
-    # Remove source dir if empty
+    # Remove source dir (including any nested empty subdirs left by FileBot)
     try:
-        if not any(True for _ in os.scandir(source_path)):
-            os.rmdir(source_path)
-            logger.info("Removed empty source dir: %s", source_path)
+        has_media = any(
+            f.endswith((".mkv", ".mp4", ".avi", ".m4v", ".ts", ".wmv"))
+            for _, _, files in os.walk(source_path)
+            for f in files
+        )
+        if not has_media:
+            shutil.rmtree(source_path)
+            logger.info("Removed source dir: %s", source_path)
         else:
-            logger.info(
-                "Source dir not empty after organize — leaving in place: %s", source_path
+            logger.warning(
+                "Source dir still has media files after organize — leaving in place: %s",
+                source_path,
             )
     except OSError as exc:
         logger.warning("Could not clean up source dir %s: %s", source_path, exc)
 
-    _plex_refresh()
+    _plex_refresh(dest_path)
 
     dest_label = existing_folder or "new series folder"
     update_job(job_id, status="done", progress=100,

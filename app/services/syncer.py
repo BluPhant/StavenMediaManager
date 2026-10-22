@@ -210,6 +210,32 @@ def _auto_move_if_matched(item_name: str, category: str, source_path: str) -> bo
             logger.info(f"Auto music-import queued: '{item_name}' (job {job.id})")
             return True
 
+        if category == "tv":
+            recent = db.query(Job).filter(
+                Job.source_path == source_path,
+                Job.type == "tv_organize",
+                Job.status.in_(["pending", "running", "done"]),
+            ).first()
+            if recent:
+                logger.info(
+                    f"Skipping auto tv_organize for '{item_name}' — job #{recent.id} already exists"
+                )
+                return False
+            job = Job(
+                type="tv_organize",
+                category=category,
+                item_name=item_name,
+                source_path=source_path,
+                status="pending",
+                progress=0,
+            )
+            db.add(job)
+            db.commit()
+            db.refresh(job)
+            job_manager.submit_tv_organize(job.id, source_path)
+            logger.info(f"Auto tv_organize queued: '{item_name}' (job {job.id})")
+            return True
+
         return False
     except Exception as exc:
         logger.warning(f"Auto-process setup failed for '{item_name}': {exc}")

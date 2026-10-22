@@ -65,14 +65,14 @@ def needs_upgrade(imdb_id: str) -> bool:
 
 def refresh_library_path(path: str | None = None) -> None:
     """
-    Trigger a Plex library scan.  If path is given, uses targeted refresh.
+    Trigger a Plex movie library scan.  If path is given, uses targeted refresh.
     Non-blocking — caller does not wait for the scan to complete.
     Invalidates the in-memory cache so the next check re-fetches.
     """
     global _library_cache_at
     if not (settings.plex_url and settings.plex_token):
         return
-    sid = _get_section_id()
+    sid = _get_section_id("movie")
     base  = settings.plex_url.rstrip("/")
     token = settings.plex_token
     plex_path = _local_to_plex_path(path) if path else None
@@ -90,6 +90,31 @@ def refresh_library_path(path: str | None = None) -> None:
         logger.warning(f"Plex refresh failed (non-fatal): {exc}")
 
 
+def refresh_tv_library_path(path: str | None = None) -> None:
+    """
+    Trigger a targeted Plex TV section refresh.  If path is given (the series
+    or season folder in the app container), targets just that path so Plex only
+    scans the new episodes rather than the whole TV library.
+    """
+    if not (settings.plex_url and settings.plex_token):
+        return
+    sid   = _get_section_id("show")
+    base  = settings.plex_url.rstrip("/")
+    token = settings.plex_token
+    plex_path = _local_to_plex_path(path) if path else None
+    if plex_path and sid:
+        url = f"{base}/library/sections/{sid}/refresh?path={urllib.parse.quote(plex_path)}&X-Plex-Token={token}"
+    elif sid:
+        url = f"{base}/library/sections/{sid}/refresh?X-Plex-Token={token}"
+    else:
+        url = f"{base}/library/sections/all/refresh?X-Plex-Token={token}"
+    try:
+        urllib.request.urlopen(urllib.request.Request(url), timeout=10)  # noqa: S310
+        logger.info(f"Plex TV refresh triggered (section={sid or 'all'}, path={plex_path!r})")
+    except Exception as exc:
+        logger.warning(f"Plex TV refresh failed (non-fatal): {exc}")
+
+
 def get_section_id_for_movies() -> str | None:
     """Return the cached Plex movie section ID (calls API once if not cached)."""
     return _get_section_id("movie")
@@ -99,25 +124,6 @@ def get_section_id_for_tv() -> str | None:
     """Return the cached Plex TV show section ID (calls API once if not cached)."""
     return _get_section_id("show")
 
-
-def refresh_tv_section() -> None:
-    """Trigger a targeted Plex refresh on the TV show section (best-effort)."""
-    if not (settings.plex_url and settings.plex_token):
-        return
-    try:
-        base  = settings.plex_url.rstrip("/")
-        token = settings.plex_token
-        sid   = get_section_id_for_tv()
-        url   = (
-            f"{base}/library/sections/{sid}/refresh?X-Plex-Token={token}"
-            if sid else
-            f"{base}/library/sections/all/refresh?X-Plex-Token={token}"
-        )
-        with urllib.request.urlopen(urllib.request.Request(url), timeout=10):  # noqa: S310
-            pass
-        logger.info(f"Plex TV section refresh triggered (section={sid or 'all'})")
-    except Exception as exc:
-        logger.warning(f"Plex TV refresh failed (non-fatal): {exc}")
 
 
 # ── Internal ──────────────────────────────────────────────────────────────────
@@ -159,7 +165,7 @@ def _get_library() -> dict[str, dict]:
     if not (settings.plex_url and settings.plex_token):
         return {}
 
-    sid = _get_section_id()
+    sid = _get_section_id("movie")
     if not sid:
         return {}
 
