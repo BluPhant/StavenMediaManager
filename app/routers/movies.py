@@ -202,10 +202,15 @@ def confirm_movie(req: ConfirmRequest, db: Session = Depends(get_db)):
 
 @router.get("/active")
 def movies_active(db: Session = Depends(get_db)):
-    """Movies grabbed but not yet imported — downloading on seedbox."""
+    """Movies grabbed in the last 72h but not yet imported — downloading on seedbox."""
+    from datetime import datetime, timedelta
+    cutoff = datetime.utcnow() - timedelta(hours=72)
     rows = (
         db.query(MovieSearch)
-        .filter(MovieSearch.status.in_(["grabbed", "upgrading", "pending"]))
+        .filter(
+            MovieSearch.status.in_(["grabbed", "upgrading", "pending"]),
+            MovieSearch.last_searched >= cutoff,
+        )
         .order_by(MovieSearch.last_searched.desc())
         .all()
     )
