@@ -116,6 +116,7 @@ const state = {
   pollTimer: null,
   searchTimer: null,
   posterRefreshTimer: null,
+  posterObserver: null,
 };
 
 // ── DOM refs (populated after DOMContentLoaded) ───────────────────────────────
@@ -187,14 +188,6 @@ async function loadCategory(catId) {
     const data = await res.json();
     state.libCache[catId] = data;
 
-    // Auto-refresh until all posters are fetched by background threads
-    if (catId === "movies" && data.posters_pending > 0) {
-      clearTimeout(state.posterRefreshTimer);
-      state.posterRefreshTimer = setTimeout(() => {
-        delete state.libCache.movies;
-        if (state.cat === "movies" && !state.searching) loadCategory("movies");
-      }, 6000);
-    }
   } catch (e) {
     if (!state.searching && state.cat === catId) {
       showError(`Could not load ${catId} library.`);
@@ -245,6 +238,60 @@ function renderMovieLibrary(items) {
   }
 
   $content.innerHTML = html;
+  setupPosterObserver();
+}
+
+// ── Poster lazy-loading via IntersectionObserver ──────────────────────────────
+
+function setupPosterObserver() {
+  if (state.posterObserver) state.posterObserver.disconnect();
+
+  // rootMargin: load ~2 rows ahead (400px below viewport); nothing above
+  state.posterObserver = new IntersectionObserver((entries) => {
+    entries.forEach(entry => {
+      if (!entry.isIntersecting) return;
+      const card = entry.target;
+      const imdbId = card.dataset.needsPoster;
+      if (!imdbId) return;
+      state.posterObserver.unobserve(card);
+      delete card.dataset.needsPoster;
+      fetchPosterForCard(imdbId, card);
+    });
+  }, { root: $content, rootMargin: "400px 0px 0px 0px" });
+
+  document.querySelectorAll("[data-needs-poster]").forEach(card => {
+    state.posterObserver.observe(card);
+  });
+}
+
+async function fetchPosterForCard(imdbId, card) {
+  try {
+    const res = await fetch(`/api/library/poster/${encodeURIComponent(imdbId)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+
+    if (data.poster_url) {
+      const ph = card.querySelector(".poster-placeholder");
+      if (!ph) return;
+      const img = new Image();
+      img.src = data.poster_url;
+      img.alt = "";
+      img.loading = "lazy";
+      img.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .3s";
+      img.onload = () => {
+        ph.replaceWith(img);
+        requestAnimationFrame(() => { img.style.opacity = "1"; });
+      };
+    } else if (!data.ready) {
+      // Background fetch still in progress — retry once after 4s if card still in DOM
+      setTimeout(() => {
+        if (document.contains(card)) {
+          card.dataset.needsPoster = imdbId;
+          state.posterObserver.observe(card);
+        }
+      }, 4000);
+    }
+  } catch (_) {}
 }
 
 function movieCard(m) {
@@ -278,8 +325,9 @@ function movieCard(m) {
 
   const statusClass = m.status === "downloading" ? " card-downloading"
                     : m.status === "queued" ? " card-queued" : "";
+  const needsPoster = !m.poster_url && m.imdb_id ? ` data-needs-poster="${esc(m.imdb_id)}"` : "";
 
-  return `<div class="media-card${statusClass}">
+  return `<div class="media-card${statusClass}"${needsPoster}>
     <div class="card-poster">
       ${poster}
       ${qualBadge}${upgradeBadge}

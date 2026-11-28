@@ -90,6 +90,24 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+@router.get("/poster/{imdb_id}")
+def library_poster(imdb_id: str):
+    """
+    Return cached TMDB poster URL for a single movie.
+    Called by the IntersectionObserver in the frontend — only for cards that
+    are near the viewport.  Returns immediately from the in-memory cache;
+    if the background fetch hasn't completed yet, ready=false tells the
+    frontend to retry after a short delay.
+    """
+    with _poster_lock:
+        cached = _poster_cache.get(imdb_id, ...)   # Ellipsis = not in cache at all
+    if cached is ...:
+        # Queue fetch if not already running
+        _get_poster(imdb_id)
+        return {"poster_url": None, "ready": False}
+    return {"poster_url": cached, "ready": True}
+
+
 @router.get("/search")
 def library_search(q: str = "") -> list[dict]:
     if not q:
@@ -208,9 +226,7 @@ def library_movies():
             return (order.get(x["status"], 3), (x["title"] or "").lower())
 
         items.sort(key=_sort)
-        # Tell frontend how many posters are still pending so it knows to auto-refresh
-        pending = sum(1 for it in items if not it["poster_url"] and it.get("imdb_id"))
-        return {"items": items, "total": len(items), "posters_pending": pending}
+        return {"items": items, "total": len(items)}
     finally:
         db.close()
 
