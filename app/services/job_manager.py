@@ -184,7 +184,7 @@ def start_queue_scheduler() -> None:
     def _sync_poller():
         from ..config import settings
         from ..models import SyncedItem
-        from .sources.rtorrent import RtorrentSource
+        from .sources import get_active_source
 
         while True:
             # Adaptive interval
@@ -193,20 +193,23 @@ def start_queue_scheduler() -> None:
             time.sleep(interval)
 
             try:
-                rt = RtorrentSource()
-                if not rt.is_configured() or not settings.rtorrent_tag:
+                src = get_active_source()
+                if not src:
+                    continue
+
+                src_name = type(src).__name__.lower().replace("source", "")
+                tag = settings.qbittorrent_category if "qbit" in src_name else settings.rtorrent_tag
+                if not tag:
                     continue
 
                 # Lightweight check: completed torrents with our label not yet synced
                 db = SessionLocal()
                 try:
-                    synced = {r.item_id for r in db.query(SyncedItem.item_id).filter(
-                        SyncedItem.source == "rtorrent"
-                    ).all()}
+                    synced = {r.item_id for r in db.query(SyncedItem.item_id).all()}
                 finally:
                     db.close()
 
-                new = rt.check_new_completions(settings.rtorrent_tag, synced)
+                new = src.check_new_completions(tag, synced)
                 if not new:
                     continue
 
