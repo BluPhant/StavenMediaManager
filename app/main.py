@@ -57,7 +57,7 @@ app.include_router(switch.router, prefix="/api")
 app.mount("/static", StaticFiles(directory=_STATIC), name="static")
 
 _INDEX = os.path.join(_STATIC, "index.html")
-_APPJS = os.path.join(_STATIC, "js", "app.js")
+_APPJS = os.path.join(_STATIC, "js", "store.js")
 
 
 def _index_html() -> HTMLResponse:

@@ -1,0 +1,688 @@
+/* ── Store — single-page media manager frontend ────────────────────────────── */
+"use strict";
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function esc(s) {
+  if (!s) return "";
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function phClass(title) {
+  if (!title) return "ph-0";
+  return "ph-" + (title.charCodeAt(0) % 10);
+}
+
+function formatRes(r) {
+  if (!r) return "";
+  const s = String(r).toLowerCase();
+  if (s === "2160" || s === "4k") return "4K";
+  if (s === "1440") return "1440p";
+  if (s === "1080") return "1080p";
+  if (s === "720")  return "720p";
+  if (s === "480")  return "480p";
+  return r;
+}
+
+function resClass(r) {
+  if (!r) return "";
+  const s = String(r).toLowerCase();
+  if (s === "2160" || s === "4k") return "q-2160";
+  return "q-" + s;
+}
+
+function typeLabel(jobType) {
+  const labels = {
+    sync: "Sync", move: "Move", tv_organize: "TV",
+    music_import: "Music", extract: "Extract", import_hash: "Import",
+  };
+  return labels[jobType] || jobType;
+}
+
+function typeIcon(jobType) {
+  const icons = {
+    sync: "⬇", move: "→", tv_organize: "📺",
+    music_import: "🎵", extract: "📦", import_hash: "⬇",
+  };
+  return icons[jobType] || "●";
+}
+
+function toast(msg, kind = "") {
+  const el = document.createElement("div");
+  el.className = "toast" + (kind ? " " + kind : "");
+  el.textContent = msg;
+  document.getElementById("toast-container").appendChild(el);
+  setTimeout(() => el.remove(), 3500);
+}
+
+// ── Category definitions ──────────────────────────────────────────────────────
+
+const CATS = [
+  {
+    id: "movies",
+    label: "Movies",
+    api: "/api/library/movies",
+    searchApi: "/api/movies/search",
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="17" y1="7" x2="22" y2="7"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="2" y1="17" x2="7" y2="17"/></svg>`,
+    searchPlaceholder: "Search movies to add…",
+  },
+  {
+    id: "tv",
+    label: "TV",
+    api: "/api/library/tv",
+    searchApi: "/api/btn/search",
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>`,
+    searchPlaceholder: "Search TV shows to add…",
+  },
+  {
+    id: "music",
+    label: "Music",
+    api: "/api/library/music",
+    searchApi: null,
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`,
+    searchPlaceholder: "Music is added automatically via qBittorrent",
+  },
+  {
+    id: "audiobooks",
+    label: "Books",
+    api: "/api/library/audiobooks",
+    searchApi: null,
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
+    searchPlaceholder: "Audiobooks are added automatically",
+  },
+  {
+    id: "games",
+    label: "Games",
+    api: "/api/library/games",
+    searchApi: null,
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><circle cx="15" cy="13" r="1"/><circle cx="17" cy="11" r="1"/><path d="M4 8h16l1 10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2L4 8z"/></svg>`,
+    searchPlaceholder: "Games are matched automatically",
+  },
+];
+
+// ── Application state ─────────────────────────────────────────────────────────
+
+const state = {
+  cat: "movies",
+  searching: false,
+  searchQuery: "",
+  libCache: {},      // { catId: { items, total } }
+  jobs: [],
+  drawerOpen: false,
+  pollTimer: null,
+  searchTimer: null,
+};
+
+// ── DOM refs (populated after DOMContentLoaded) ───────────────────────────────
+
+let $content, $searchInput, $searchClear, $activityBtn, $activityDot,
+    $activityCount, $drawer, $drawerOverlay, $drawerBody, $toast;
+
+// ── Init ──────────────────────────────────────────────────────────────────────
+
+function init() {
+  $content       = document.getElementById("page-content");
+  $searchInput   = document.getElementById("search-input");
+  $searchClear   = document.getElementById("search-clear");
+  $activityBtn   = document.getElementById("activity-btn");
+  $activityDot   = document.getElementById("activity-dot");
+  $activityCount = document.getElementById("activity-count");
+  $drawer        = document.getElementById("activity-drawer");
+  $drawerOverlay = document.getElementById("drawer-overlay");
+  $drawerBody    = document.getElementById("drawer-body");
+  $toast         = document.getElementById("toast-container");
+
+  buildSidebar();
+  navigate("movies");
+  startPoll();
+}
+
+// ── Sidebar ───────────────────────────────────────────────────────────────────
+
+function buildSidebar() {
+  const nav = document.getElementById("sidebar-nav");
+  nav.innerHTML = CATS.map(c => `
+    <div class="nav-item" data-cat="${c.id}" onclick="navigate('${c.id}')">
+      <span class="nav-icon">${c.icon}</span>
+      <span>${c.label}</span>
+    </div>
+  `).join("");
+}
+
+// ── Navigation ────────────────────────────────────────────────────────────────
+
+function navigate(catId) {
+  state.cat = catId;
+  state.searching = false;
+  state.searchQuery = "";
+
+  // Update sidebar
+  document.querySelectorAll(".nav-item").forEach(el => {
+    el.classList.toggle("active", el.dataset.cat === catId);
+  });
+
+  // Update search box
+  const catDef = CATS.find(c => c.id === catId);
+  $searchInput.value = "";
+  $searchInput.placeholder = catDef ? catDef.searchPlaceholder : "Search…";
+  $searchClear.classList.remove("visible");
+
+  loadCategory(catId);
+}
+
+// ── Library loading ───────────────────────────────────────────────────────────
+
+async function loadCategory(catId) {
+  if (!state.libCache[catId]) {
+    showLoading();
+  }
+  try {
+    const res = await fetch(`/api/library/${catId}`);
+    if (!res.ok) throw new Error(res.statusText);
+    const data = await res.json();
+    state.libCache[catId] = data;
+  } catch (e) {
+    if (!state.searching && state.cat === catId) {
+      showError(`Could not load ${catId} library.`);
+    }
+    return;
+  }
+  if (!state.searching && state.cat === catId) {
+    renderLibrary(catId);
+  }
+}
+
+function renderLibrary(catId) {
+  const data = state.libCache[catId];
+  if (!data) { showLoading(); return; }
+
+  if (catId === "movies") renderMovieLibrary(data.items);
+  else if (catId === "tv") renderTVLibrary(data.items);
+  else if (catId === "music") renderMusicLibrary(data.items);
+  else if (catId === "audiobooks") renderAudiobooksLibrary(data.items);
+  else if (catId === "games") renderGamesLibrary(data.items);
+}
+
+// ── Movies ────────────────────────────────────────────────────────────────────
+
+function renderMovieLibrary(items) {
+  if (!items || items.length === 0) {
+    showEmpty("No movies in your library yet.", "Search above to add movies.");
+    return;
+  }
+
+  const downloading = items.filter(m => m.status === "downloading" || m.status === "queued");
+  const library     = items.filter(m => m.status === "in_library");
+
+  let html = "";
+
+  if (downloading.length > 0) {
+    html += `<div class="section-heading">In Progress</div>
+    <div class="card-grid">
+      ${downloading.map(m => movieCard(m)).join("")}
+    </div>`;
+  }
+
+  if (library.length > 0) {
+    html += `<div class="section-heading${downloading.length ? " mt-section" : ""}">Library</div>
+    <div class="card-grid">
+      ${library.map(m => movieCard(m)).join("")}
+    </div>`;
+  }
+
+  $content.innerHTML = html;
+}
+
+function movieCard(m) {
+  const poster = m.poster_url
+    ? `<img src="${esc(m.poster_url)}" alt="${esc(m.title)}" loading="lazy">`
+    : `<div class="poster-placeholder ${phClass(m.title)}">${esc((m.title || "?").charAt(0).toUpperCase())}</div>`;
+
+  const qualBadge = m.resolution
+    ? `<span class="quality-badge ${resClass(m.resolution)}">${esc(formatRes(m.resolution))}</span>`
+    : "";
+
+  const upgradeBadge = m.needs_upgrade
+    ? `<span class="upgrade-badge" onclick="upgradeMovie('${esc(m.imdb_id)}')" title="Grab 4K upgrade">↑ 4K</span>`
+    : "";
+
+  let overlay = "";
+  let progress = "";
+  if (m.status === "downloading" && m.job) {
+    overlay = `<div class="card-status-overlay">
+      <div class="card-status-icon">⬇</div>
+      <div>${m.job.progress || 0}%</div>
+    </div>`;
+    progress = `<div class="card-progress"><div class="card-progress-fill" style="width:${m.job.progress || 0}%"></div></div>`;
+  } else if (m.status === "queued") {
+    overlay = `<div class="card-status-overlay">
+      <div class="card-status-icon">⏳</div>
+      <div>Queued</div>
+    </div>`;
+    progress = `<div class="card-progress"><div class="card-progress-fill" style="width:5%"></div></div>`;
+  }
+
+  const statusClass = m.status === "downloading" ? " card-downloading"
+                    : m.status === "queued" ? " card-queued" : "";
+
+  return `<div class="media-card${statusClass}">
+    <div class="card-poster">
+      ${poster}
+      ${qualBadge}${upgradeBadge}
+      ${overlay}
+      ${progress}
+    </div>
+    <div class="card-info">
+      <div class="card-title">${esc(m.title)}</div>
+      <div class="card-meta">${m.year || ""}</div>
+    </div>
+  </div>`;
+}
+
+// ── TV ────────────────────────────────────────────────────────────────────────
+
+function renderTVLibrary(items) {
+  if (!items || items.length === 0) {
+    showEmpty("No TV shows in your library yet.", "Search above to add shows.");
+    return;
+  }
+  const catDef = CATS.find(c => c.id === "tv");
+  $content.innerHTML = `<div class="card-grid">${items.map(s => tvCard(s)).join("")}</div>`;
+}
+
+function tvCard(s) {
+  const letter = (s.name || "?").charAt(0).toUpperCase();
+  let overlay = "";
+  if (s.status === "downloading" && s.job) {
+    overlay = `<div class="card-status-overlay"><div class="card-status-icon">⬇</div><div>${s.job.progress || 0}%</div></div>`;
+  } else if (s.status === "organizing") {
+    overlay = `<div class="card-status-overlay"><div class="card-status-icon">📂</div><div>Organizing</div></div>`;
+  }
+  const eps = s.episode_count > 0 ? `${s.episode_count} ep` : (s.status !== "in_library" ? s.status : "");
+  return `<div class="generic-card">
+    <div class="generic-thumb ${phClass(s.name)}">
+      ${overlay || `<span style="color:rgba(255,255,255,.25);font-size:40px;font-weight:800">${esc(letter)}</span>`}
+    </div>
+    <div class="card-info">
+      <div class="card-title">${esc(s.name)}</div>
+      <div class="card-meta">${esc(eps)}</div>
+    </div>
+  </div>`;
+}
+
+// ── Music ─────────────────────────────────────────────────────────────────────
+
+function renderMusicLibrary(items) {
+  if (!items || items.length === 0) {
+    showEmpty("No music in your library yet.", "Music downloads are processed automatically.");
+    return;
+  }
+  $content.innerHTML = `<div class="card-grid">${items.map(a => musicCard(a)).join("")}</div>`;
+}
+
+function musicCard(a) {
+  const letter = (a.artist || "?").charAt(0).toUpperCase();
+  const sub = a.album_count > 0 ? `${a.album_count} album${a.album_count !== 1 ? "s" : ""}` : (a.status !== "in_library" ? a.status : "");
+  return `<div class="generic-card">
+    <div class="generic-thumb ${phClass(a.artist)}">
+      <span style="color:rgba(255,255,255,.25);font-size:40px;font-weight:800">${esc(letter)}</span>
+    </div>
+    <div class="card-info">
+      <div class="card-title">${esc(a.artist)}</div>
+      <div class="card-meta">${esc(sub)}</div>
+    </div>
+  </div>`;
+}
+
+// ── Audiobooks ────────────────────────────────────────────────────────────────
+
+function renderAudiobooksLibrary(items) {
+  if (!items || items.length === 0) {
+    showEmpty("No audiobooks in your library yet.", "Audiobook downloads are processed automatically.");
+    return;
+  }
+  $content.innerHTML = `<div class="card-grid">${items.map(b => bookCard(b)).join("")}</div>`;
+}
+
+function bookCard(b) {
+  const letter = (b.title || "?").charAt(0).toUpperCase();
+  return `<div class="generic-card">
+    <div class="generic-thumb ${phClass(b.title)}">
+      <span style="color:rgba(255,255,255,.25);font-size:40px;font-weight:800">${esc(letter)}</span>
+    </div>
+    <div class="card-info">
+      <div class="card-title">${esc(b.title)}</div>
+      <div class="card-meta">${esc(b.status !== "in_library" ? b.status : "")}</div>
+    </div>
+  </div>`;
+}
+
+// ── Games ─────────────────────────────────────────────────────────────────────
+
+function renderGamesLibrary(items) {
+  if (!items || items.length === 0) {
+    showEmpty("No Switch games in your library yet.", "Games are matched and moved automatically.");
+    return;
+  }
+  $content.innerHTML = `<div class="card-grid">${items.map(g => gameCard(g)).join("")}</div>`;
+}
+
+function gameCard(g) {
+  const letter = (g.title || "?").charAt(0).toUpperCase();
+  return `<div class="generic-card">
+    <div class="generic-thumb ${phClass(g.title)}">
+      <span style="color:rgba(255,255,255,.25);font-size:40px;font-weight:800">${esc(letter)}</span>
+    </div>
+    <div class="card-info">
+      <div class="card-title">${esc(g.title)}</div>
+      <div class="card-meta">${esc(g.status !== "in_library" ? g.status : "Switch")}</div>
+    </div>
+  </div>`;
+}
+
+// ── Search ────────────────────────────────────────────────────────────────────
+
+function handleSearchInput(e) {
+  const q = e.target.value.trim();
+  state.searchQuery = q;
+
+  $searchClear.classList.toggle("visible", q.length > 0);
+
+  clearTimeout(state.searchTimer);
+
+  if (!q) {
+    state.searching = false;
+    renderLibrary(state.cat);
+    return;
+  }
+
+  state.searching = true;
+  showLoading("Searching…");
+  state.searchTimer = setTimeout(() => performSearch(q), 400);
+}
+
+function clearSearch() {
+  $searchInput.value = "";
+  $searchClear.classList.remove("visible");
+  state.searching = false;
+  state.searchQuery = "";
+  renderLibrary(state.cat);
+  $searchInput.focus();
+}
+
+async function performSearch(q) {
+  const catDef = CATS.find(c => c.id === state.cat);
+  if (!catDef || !catDef.searchApi) {
+    showEmpty("Search not available", "This category is managed automatically.");
+    return;
+  }
+
+  try {
+    const res = await fetch(`${catDef.searchApi}?q=${encodeURIComponent(q)}`);
+    if (!res.ok) throw new Error(res.statusText);
+    const data = await res.json();
+
+    if (!state.searching || state.searchQuery !== q) return; // stale
+
+    if (state.cat === "movies") renderMovieSearchResults(data, q);
+    else if (state.cat === "tv") renderTVSearchResults(data, q);
+    else showEmpty("No results", "");
+  } catch (err) {
+    if (state.searching) showError("Search failed: " + err.message);
+  }
+}
+
+// ── Movie search results ──────────────────────────────────────────────────────
+
+function renderMovieSearchResults(results, q) {
+  if (!results || results.length === 0) {
+    showEmpty(`No results for "${esc(q)}"`, "Try a different title.");
+    return;
+  }
+
+  const html = results.map(r => {
+    const tmdb_id = r.id || r.tmdb_id;
+    const title   = r.title || r.name || "";
+    const year    = r.release_date ? r.release_date.slice(0, 4) : (r.year || "");
+    const poster  = r.poster_path
+      ? `<img src="https://image.tmdb.org/t/p/w92${esc(r.poster_path)}" alt="${esc(title)}" loading="lazy">`
+      : `<div class="result-poster-ph ${phClass(title)}">${esc(title.charAt(0).toUpperCase())}</div>`;
+    const overview = r.overview ? `<div class="result-overview">${esc(r.overview)}</div>` : "";
+    const inLib = r.in_library;
+
+    return `<div class="search-result-item" id="result-${tmdb_id}">
+      <div class="result-poster">${poster}</div>
+      <div class="result-info">
+        <div class="result-title">${esc(title)}</div>
+        <div class="result-meta">${esc(year)}</div>
+        ${overview}
+      </div>
+      ${inLib
+        ? `<button class="btn-add in-library" disabled>In Library</button>`
+        : `<button class="btn-add" onclick="addMovie(${tmdb_id}, '${esc(title)}', this)">Add</button>`
+      }
+    </div>`;
+  }).join("");
+
+  $content.innerHTML = `<div class="search-results">${html}</div>`;
+}
+
+async function addMovie(tmdbId, title, btn) {
+  btn.disabled = true;
+  btn.textContent = "Adding…";
+
+  try {
+    const res = await fetch("/api/movies/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tmdb_id: tmdbId }),
+    });
+    const data = await res.json();
+
+    if (!res.ok) {
+      throw new Error(data.detail || res.statusText);
+    }
+
+    btn.textContent = "Added";
+    btn.classList.add("added");
+    toast(`"${title}" added to queue`, "success");
+
+    // Invalidate movie cache so next load reflects the new item
+    delete state.libCache.movies;
+
+    // Open activity drawer to show progress
+    openDrawer();
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "Add";
+    toast("Could not add: " + err.message, "error");
+  }
+}
+
+// ── TV search results ─────────────────────────────────────────────────────────
+
+function renderTVSearchResults(results, q) {
+  // BTN search returns different shape — adapt
+  const items = Array.isArray(results) ? results : (results.results || []);
+  if (items.length === 0) {
+    showEmpty(`No results for "${esc(q)}"`, "Try a different title.");
+    return;
+  }
+
+  const html = items.map(r => {
+    const title = r.GroupName || r.title || r.name || "";
+    const year  = r.Year || r.year || "";
+    const poster = r.poster_url
+      ? `<img src="${esc(r.poster_url)}" alt="${esc(title)}" loading="lazy">`
+      : `<div class="result-poster-ph ${phClass(title)}">${esc(title.charAt(0).toUpperCase())}</div>`;
+
+    return `<div class="search-result-item">
+      <div class="result-poster">${poster}</div>
+      <div class="result-info">
+        <div class="result-title">${esc(title)}</div>
+        <div class="result-meta">${esc(String(year))}</div>
+      </div>
+      <span class="btn-add in-library" style="font-size:12px;padding:6px 10px">BTN</span>
+    </div>`;
+  }).join("");
+
+  $content.innerHTML = `<div class="search-results">${html}</div>`;
+}
+
+// ── Upgrade ───────────────────────────────────────────────────────────────────
+
+async function upgradeMovie(imdbId) {
+  if (!imdbId) return;
+  try {
+    const res = await fetch("/api/movies/upgrade", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ imdb_id: imdbId }),
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      throw new Error(d.detail || res.statusText);
+    }
+    toast("4K upgrade queued", "success");
+    delete state.libCache.movies;
+    openDrawer();
+  } catch (err) {
+    toast("Upgrade failed: " + err.message, "error");
+  }
+}
+
+// ── Activity / Jobs ───────────────────────────────────────────────────────────
+
+async function pollJobs() {
+  try {
+    const res = await fetch("/api/jobs?limit=30");
+    if (!res.ok) return;
+    const data = await res.json();
+    state.jobs = Array.isArray(data) ? data : (data.jobs || []);
+    updateActivityBtn();
+    if (state.drawerOpen) renderDrawer();
+    // Live-update card progress for downloading movies
+    if (state.cat === "movies" && !state.searching) {
+      refreshDownloadingCards();
+    }
+  } catch (_) {}
+}
+
+function startPoll() {
+  pollJobs();
+  state.pollTimer = setInterval(pollJobs, 3000);
+}
+
+function updateActivityBtn() {
+  const active = state.jobs.filter(j => j.status === "running" || j.status === "pending");
+  const hasActive = active.length > 0;
+  $activityBtn.classList.toggle("has-active", hasActive);
+  $activityCount.textContent = hasActive ? active.length : "";
+  $activityCount.style.display = hasActive ? "" : "none";
+}
+
+function refreshDownloadingCards() {
+  // Update progress bars on existing cards without full re-render
+  const data = state.libCache.movies;
+  if (!data) return;
+  state.jobs.forEach(job => {
+    if (job.status !== "running" || !job.item_name) return;
+    // Find movie card with matching item in downloading state
+    // We key on job id via data attribute
+    const card = document.querySelector(`.card-downloading[data-job="${job.id}"]`);
+    if (!card) return;
+    const fill = card.querySelector(".card-progress-fill");
+    const overlay = card.querySelector(".card-status-overlay div:last-child");
+    if (fill) fill.style.width = (job.progress || 0) + "%";
+    if (overlay) overlay.textContent = (job.progress || 0) + "%";
+  });
+}
+
+// ── Drawer ────────────────────────────────────────────────────────────────────
+
+function toggleDrawer() {
+  if (state.drawerOpen) closeDrawer();
+  else openDrawer();
+}
+
+function openDrawer() {
+  state.drawerOpen = true;
+  $drawer.classList.add("open");
+  $drawerOverlay.classList.add("visible");
+  renderDrawer();
+}
+
+function closeDrawer() {
+  state.drawerOpen = false;
+  $drawer.classList.remove("open");
+  $drawerOverlay.classList.remove("visible");
+}
+
+function renderDrawer() {
+  if (!state.jobs || state.jobs.length === 0) {
+    $drawerBody.innerHTML = `<div class="drawer-empty"><span>No recent activity</span></div>`;
+    return;
+  }
+
+  $drawerBody.innerHTML = state.jobs.map(j => {
+    const statusBadge = `<span class="job-status-badge badge-${j.status}">${j.status}</span>`;
+    const progress = (j.status === "running" || j.status === "pending")
+      ? `<div class="job-progress"><div class="job-progress-fill" style="width:${j.progress || 0}%"></div></div>`
+      : "";
+    const msgText = j.message
+      ? `<div class="job-msg">${esc(j.message)}</div>`
+      : "";
+
+    // Clean up torrent filename for display
+    let displayName = j.item_name || "(unknown)";
+    // Strip common quality tags to make names readable
+    displayName = displayName
+      .replace(/\.(mkv|mp4|avi)$/i, "")
+      .replace(/\b(2160p|1080p|720p|WEB[-.]?DL|BluRay|REMUX|HEVC|x265|x264|FLAC|DTS|AAC|DDP?\d*)\b.*/i, "")
+      .replace(/[._]/g, " ")
+      .trim();
+    if (displayName.length > 60) displayName = displayName.slice(0, 57) + "…";
+
+    return `<div class="job-item ${j.status}">
+      <div class="job-row1">
+        <span class="job-type-icon">${typeIcon(j.type)}</span>
+        <span class="job-name">${esc(displayName)}</span>
+        ${statusBadge}
+      </div>
+      ${msgText}
+      ${progress}
+    </div>`;
+  }).join("");
+}
+
+// ── State helpers ─────────────────────────────────────────────────────────────
+
+function showLoading(msg) {
+  $content.innerHTML = `<div class="state-box">
+    <div class="spinner"></div>
+    <p>${esc(msg || "Loading…")}</p>
+  </div>`;
+}
+
+function showEmpty(msg, hint) {
+  $content.innerHTML = `<div class="state-box">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><line x1="8" y1="15" x2="16" y2="15"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+    <p>${esc(msg)}</p>
+    ${hint ? `<p class="hint">${esc(hint)}</p>` : ""}
+  </div>`;
+}
+
+function showError(msg) {
+  $content.innerHTML = `<div class="state-box">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+    <p>${esc(msg)}</p>
+  </div>`;
+}
+
+// ── Bootstrap ─────────────────────────────────────────────────────────────────
+
+document.addEventListener("DOMContentLoaded", init);
