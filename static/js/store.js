@@ -139,6 +139,7 @@ function init() {
   $toast         = document.getElementById("toast-container");
 
   buildSidebar();
+  initSidebar();
   navigate("movies");
   startPoll();
 }
@@ -150,9 +151,23 @@ function buildSidebar() {
   nav.innerHTML = CATS.map(c => `
     <div class="nav-item" data-cat="${c.id}" onclick="navigate('${c.id}')">
       <span class="nav-icon">${c.icon}</span>
-      <span>${c.label}</span>
+      <span class="nav-label">${c.label}</span>
     </div>
   `).join("");
+}
+
+function toggleSidebar() {
+  const sidebar = document.querySelector(".sidebar");
+  const collapsed = sidebar.classList.toggle("collapsed");
+  try { localStorage.setItem("sidebar_collapsed", collapsed ? "1" : "0"); } catch (_) {}
+}
+
+function initSidebar() {
+  try {
+    if (localStorage.getItem("sidebar_collapsed") === "1") {
+      document.querySelector(".sidebar").classList.add("collapsed");
+    }
+  } catch (_) {}
 }
 
 // ── Navigation ────────────────────────────────────────────────────────────────
@@ -178,9 +193,17 @@ function navigate(catId) {
 
 // ── Library loading ───────────────────────────────────────────────────────────
 
+function showSkeletonCards(count = 18) {
+  const cards = Array.from({ length: count }, () =>
+    `<div class="card-skeleton"><div class="sk-poster"></div><div class="sk-title"></div><div class="sk-year"></div></div>`
+  ).join("");
+  $content.innerHTML = `<div class="card-grid">${cards}</div>`;
+}
+
 async function loadCategory(catId) {
   if (!state.libCache[catId]) {
-    showLoading();
+    if (catId === "movies") showSkeletonCards();
+    else showLoading();
   }
   try {
     const res = await fetch(`/api/library/${catId}`);

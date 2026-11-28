@@ -48,6 +48,8 @@ body {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  transition: width .22s ease;
+  overflow: hidden;
   overflow: hidden;
 }
 
@@ -102,6 +104,36 @@ body {
   padding: 8px;
   border-top: 1px solid var(--border);
 }
+
+/* ── Sidebar collapse ────────────────────────────────────────── */
+.sidebar-collapse-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 8px 10px;
+  background: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background .12s, color .12s;
+  margin-top: 2px;
+}
+.sidebar-collapse-btn:hover { background: var(--bg-hover); color: var(--text); }
+.toggle-chevron { transition: transform .22s ease; flex-shrink: 0; }
+
+/* Collapsed state */
+.sidebar.collapsed { width: 52px; }
+.sidebar.collapsed .sidebar-brand { justify-content: center; padding: 18px 0 14px; }
+.sidebar.collapsed .sidebar-brand-text { display: none; }
+.sidebar.collapsed .sidebar-nav { padding: 10px 4px; }
+.sidebar.collapsed .nav-item { justify-content: center; padding: 10px 0; gap: 0; }
+.sidebar.collapsed .nav-label { display: none; }
+.sidebar.collapsed .sidebar-footer { padding: 8px 4px; }
+.sidebar.collapsed .sidebar-footer .nav-item { justify-content: center; padding: 10px 0; }
+.sidebar.collapsed .sidebar-collapse-btn { padding: 8px 0; }
+.sidebar.collapsed .toggle-chevron { transform: rotate(180deg); }
 
 /* ── Main area ───────────────────────────────────────────────── */
 .main {
@@ -803,6 +835,38 @@ body {
 }
 .btn-grab:hover { background: var(--accent-h); }
 .btn-grab:disabled { background: var(--text-muted); cursor: not-allowed; }
+
+/* ── Skeleton loading cards ──────────────────────────────────── */
+.card-skeleton {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.card-skeleton .sk-poster {
+  width: 100%;
+  aspect-ratio: 2/3;
+  background: linear-gradient(90deg, var(--bg-raised) 25%, var(--bg-hover) 50%, var(--bg-raised) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite;
+}
+.card-skeleton .sk-title {
+  height: 12px;
+  margin: 10px 10px 6px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--bg-raised) 25%, var(--bg-hover) 50%, var(--bg-raised) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite .1s;
+}
+.card-skeleton .sk-year {
+  height: 10px;
+  width: 40%;
+  margin: 0 10px 12px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--bg-raised) 25%, var(--bg-hover) 50%, var(--bg-raised) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite .2s;
+}
 
 /* ── Toast notifications ─────────────────────────────────────── */
 #toast-container {
