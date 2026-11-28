@@ -8,14 +8,68 @@ GET /api/library/music          — Music artists from /media/music
 GET /api/library/audiobooks     — Audiobooks from /media/audiobooks
 GET /api/library/games          — Switch games from DB
 """
+import json
+import logging
 import os
 import re
+import threading
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter
 
 from ..config import settings
 from ..database import SessionLocal
 from ..models import Job, MovieMatch, MovieSearch, SwitchTitle
+
+logger = logging.getLogger(__name__)
+
+# ── Background poster cache ───────────────────────────────────────────────────
+# Fetches TMDB poster URLs for Plex library items that have no entry in MovieSearch.
+# Results persist in-memory; the page returns immediately and posters fill in on
+# subsequent loads (or when the frontend auto-refreshes after a few seconds).
+
+_poster_cache: dict[str, str | None] = {}   # imdb_id → poster_url (or None = no poster)
+_poster_lock  = threading.Lock()
+_poster_queued: set[str] = set()
+_poster_pool  = ThreadPoolExecutor(max_workers=8, thread_name_prefix="poster")
+
+
+def _bg_fetch_poster(imdb_id: str) -> None:
+    if not settings.tmdb_api_key:
+        return
+    try:
+        url = (
+            f"https://api.themoviedb.org/3/find/{imdb_id}"
+            f"?external_source=imdb_id&api_key={settings.tmdb_api_key}"
+        )
+        with urllib.request.urlopen(url, timeout=5) as resp:  # noqa: S310
+            data = json.loads(resp.read())
+        results = data.get("movie_results", [])
+        poster = None
+        if results and results[0].get("poster_path"):
+            poster = "https://image.tmdb.org/t/p/w300" + results[0]["poster_path"]
+        with _poster_lock:
+            _poster_cache[imdb_id] = poster
+    except Exception as exc:
+        logger.debug(f"Poster fetch failed for {imdb_id}: {exc}")
+        with _poster_lock:
+            _poster_cache[imdb_id] = None
+
+
+def _get_poster(imdb_id: str, known_url: str | None = None) -> str | None:
+    """Return cached poster URL, or queue a background fetch and return None."""
+    if known_url:
+        with _poster_lock:
+            _poster_cache[imdb_id] = known_url
+        return known_url
+    with _poster_lock:
+        if imdb_id in _poster_cache:
+            return _poster_cache[imdb_id]
+        if imdb_id not in _poster_queued and settings.tmdb_api_key:
+            _poster_queued.add(imdb_id)
+            _poster_pool.submit(_bg_fetch_poster, imdb_id)
+    return None
 
 router = APIRouter(prefix="/library", tags=["library"])
 
@@ -115,13 +169,14 @@ def library_movies():
             seen_imdb.add(imdb_id)
             resolution = entry.get("resolution")
             res_rank = plex_svc.RESOLUTION_RANK.get(str(resolution).lower(), 0) if resolution else 0
+            poster_url = _get_poster(imdb_id, known_url=posters.get(imdb_id))
             items.append({
                 "imdb_id": imdb_id,
                 "title": entry.get("title", ""),
                 "year": entry.get("year"),
                 "resolution": resolution,
                 "resolution_rank": res_rank,
-                "poster_url": posters.get(imdb_id),
+                "poster_url": poster_url,
                 "status": "in_library",
                 "needs_upgrade": res_rank < plex_svc.TARGET_RANK,
                 "job": None,
@@ -135,14 +190,14 @@ def library_movies():
             iid = match.imdb_id or ""
             if iid in seen_imdb:
                 continue
-            poster = posters.get(iid) or match.poster_url
+            poster_url = _get_poster(iid, known_url=posters.get(iid) or match.poster_url)
             items.append({
                 "imdb_id": iid,
                 "title": match.formatted_name,
                 "year": match.year,
                 "resolution": None,
                 "resolution_rank": -1,
-                "poster_url": poster,
+                "poster_url": poster_url,
                 "status": "downloading" if job_info["status"] == "running" else "queued",
                 "needs_upgrade": False,
                 "job": job_info,
@@ -153,7 +208,9 @@ def library_movies():
             return (order.get(x["status"], 3), (x["title"] or "").lower())
 
         items.sort(key=_sort)
-        return {"items": items, "total": len(items)}
+        # Tell frontend how many posters are still pending so it knows to auto-refresh
+        pending = sum(1 for it in items if not it["poster_url"] and it.get("imdb_id"))
+        return {"items": items, "total": len(items), "posters_pending": pending}
     finally:
         db.close()
 

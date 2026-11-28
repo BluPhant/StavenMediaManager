@@ -115,6 +115,7 @@ const state = {
   drawerOpen: false,
   pollTimer: null,
   searchTimer: null,
+  posterRefreshTimer: null,
 };
 
 // ── DOM refs (populated after DOMContentLoaded) ───────────────────────────────
@@ -185,6 +186,15 @@ async function loadCategory(catId) {
     if (!res.ok) throw new Error(res.statusText);
     const data = await res.json();
     state.libCache[catId] = data;
+
+    // Auto-refresh until all posters are fetched by background threads
+    if (catId === "movies" && data.posters_pending > 0) {
+      clearTimeout(state.posterRefreshTimer);
+      state.posterRefreshTimer = setTimeout(() => {
+        delete state.libCache.movies;
+        if (state.cat === "movies" && !state.searching) loadCategory("movies");
+      }, 6000);
+    }
   } catch (e) {
     if (!state.searching && state.cat === catId) {
       showError(`Could not load ${catId} library.`);
@@ -463,7 +473,7 @@ function renderMovieSearchResults(results, q) {
       </div>
       ${inLib
         ? `<button class="btn-add in-library" disabled>In Library</button>`
-        : `<button class="btn-add" onclick="addMovie(${tmdb_id}, '${esc(title)}', this)">Add</button>`
+        : `<button class="btn-add" onclick="addMovie(${tmdb_id}, '${esc(title)}', '${esc(r.poster_path || "")}', this)">Add</button>`
       }
     </div>`;
   }).join("");
@@ -471,9 +481,9 @@ function renderMovieSearchResults(results, q) {
   $content.innerHTML = `<div class="search-results">${html}</div>`;
 }
 
-async function addMovie(tmdbId, title, btn) {
+async function addMovie(tmdbId, title, posterPath, btn) {
   btn.disabled = true;
-  btn.textContent = "Adding…";
+  btn.textContent = "Checking…";
 
   try {
     const res = await fetch("/api/movies/confirm", {
@@ -482,24 +492,138 @@ async function addMovie(tmdbId, title, btn) {
       body: JSON.stringify({ tmdb_id: tmdbId }),
     });
     const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
 
-    if (!res.ok) {
-      throw new Error(data.detail || res.statusText);
-    }
+    btn.disabled = false;
+    btn.textContent = "Add";
 
-    btn.textContent = "Added";
-    btn.classList.add("added");
-    toast(`"${title}" added to queue`, "success");
-
-    // Invalidate movie cache so next load reflects the new item
-    delete state.libCache.movies;
-
-    // Open activity drawer to show progress
-    openDrawer();
+    showTorrentPicker(data, title, posterPath);
   } catch (err) {
     btn.disabled = false;
     btn.textContent = "Add";
-    toast("Could not add: " + err.message, "error");
+    toast("Could not check availability: " + err.message, "error");
+  }
+}
+
+// ── Torrent picker ────────────────────────────────────────────────────────────
+
+function showTorrentPicker(confirmData, movieTitle, posterPath) {
+  const ipt      = confirmData.ipt || {};
+  const plex     = confirmData.plex || {};
+  const imdbId   = confirmData.imdb_id || "";
+  const year     = confirmData.year || "";
+  const allRes   = ipt.all_results || [];
+  const filtered = ipt.results || [];
+  const best     = ipt.best;
+
+  // Which results to show — filtered (above current quality) if available, else all
+  const rows = filtered.length > 0 ? filtered : allRes;
+
+  const posterHtml = posterPath
+    ? `<img src="https://image.tmdb.org/t/p/w92${esc(posterPath)}" alt="">`
+    : `<div class="picker-poster-ph ${phClass(movieTitle)}">${esc((movieTitle || "?").charAt(0).toUpperCase())}</div>`;
+
+  // Plex status note
+  let plexNote = "";
+  if (plex.found) {
+    const res = formatRes(plex.resolution);
+    if (filtered.length > 0) {
+      plexNote = `<div class="picker-plex-note upgrade">▲ You have ${res} — showing higher quality options</div>`;
+    } else {
+      plexNote = `<div class="picker-plex-note in-library">✓ Already in library at ${res}</div>`;
+    }
+  }
+
+  let rowsHtml = "";
+  if (!ipt.configured) {
+    rowsHtml = `<div class="state-box" style="padding:30px 0"><p>IPTorrents is not configured.</p></div>`;
+  } else if (rows.length === 0) {
+    rowsHtml = `<div class="state-box" style="padding:30px 0"><p>No results found on IPTorrents.</p></div>`;
+  } else {
+    rowsHtml = rows.map(r => {
+      const isRec  = best && r.torrent_id === best.torrent_id;
+      const res    = r.resolution || "";
+      const sizeGb = r.size_gb ? `${r.size_gb} GB` : "";
+      const seeds  = r.seeders != null ? `${r.seeders} seeds` : "";
+      const fitness = r.size_fitness && r.size_fitness !== "ideal" ? r.size_fitness : "";
+      const dvWarn = r.dv_only ? `<span class="tag-warn">DV Only</span>` : "";
+      const recTag = isRec ? `<span class="tag-rec">Recommended</span>` : "";
+
+      // Extract release group from title (last segment after last hyphen or period-separated)
+      let group = "";
+      const m = r.title.match(/-([A-Za-z0-9]+)$/);
+      if (m) group = m[1];
+
+      const tags = [sizeGb, seeds, fitness ? `<span style="color:var(--warning)">${esc(fitness)}</span>` : ""]
+        .filter(Boolean)
+        .map(t => `<span class="torrent-tag">${typeof t === "string" ? esc(t) : t}</span>`)
+        .join(`<span class="tag-sep">·</span>`);
+
+      return `<div class="torrent-row${isRec ? " recommended" : ""}">
+        <div class="torrent-res">
+          <span class="quality-badge ${resClass(res)}" style="position:static;display:inline-block">${esc(formatRes(res))}</span>
+        </div>
+        <div class="torrent-info">
+          <div class="torrent-title">${esc(r.title)}</div>
+          <div class="torrent-tags">${tags}${dvWarn}${recTag}</div>
+        </div>
+        <button class="btn-grab" onclick="grabTorrent('${esc(r.torrent_url)}','${esc(r.title)}','${esc(imdbId)}',this)">Grab</button>
+      </div>`;
+    }).join("");
+  }
+
+  const html = `<div class="modal-overlay" id="picker-overlay" onclick="if(event.target===this)closePicker()">
+    <div class="picker-modal">
+      <div class="picker-head">
+        <div class="picker-poster">${posterHtml}</div>
+        <div class="picker-movie-info">
+          <div class="picker-movie-title">${esc(movieTitle)}</div>
+          <div class="picker-movie-meta">${esc(String(year))}${ipt.search_method ? ` · via ${esc(ipt.search_method)}` : ""}</div>
+        </div>
+        <button class="picker-close" onclick="closePicker()">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      ${rows.length > 0 ? `<div class="picker-subhead">${rows.length} option${rows.length !== 1 ? "s" : ""} available</div>` : ""}
+      <div class="picker-list">${rowsHtml}</div>
+      ${plexNote}
+    </div>
+  </div>`;
+
+  document.body.insertAdjacentHTML("beforeend", html);
+}
+
+function closePicker() {
+  document.getElementById("picker-overlay")?.remove();
+}
+
+async function grabTorrent(torrentUrl, torrentTitle, imdbId, btn) {
+  btn.disabled = true;
+  btn.textContent = "Grabbing…";
+  try {
+    const res = await fetch("/api/iptorrents/grab", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        torrent_url:    torrentUrl,
+        title:          torrentTitle,
+        suggested_type: "movies",
+        imdb_id:        imdbId,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+
+    closePicker();
+    toast("Torrent sent to seedbox", "success");
+    delete state.libCache.movies;
+    openDrawer();
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "Grab";
+    toast("Grab failed: " + err.message, "error");
   }
 }
 
