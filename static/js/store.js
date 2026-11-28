@@ -540,80 +540,175 @@ function renderMovieSearchResults(results, q) {
 
 async function addMovie(tmdbId, title, posterPath, btn) {
   btn.disabled = true;
-  btn.textContent = "Checking…";
-
-  try {
-    const res = await fetch("/api/movies/confirm", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tmdb_id: tmdbId }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || res.statusText);
-
-    btn.disabled = false;
-    btn.textContent = "Add";
-
-    showTorrentPicker(data, title, posterPath);
-  } catch (err) {
-    btn.disabled = false;
-    btn.textContent = "Add";
-    toast("Could not check availability: " + err.message, "error");
-  }
+  btn.textContent = "Opening…";
+  const posterUrl = posterPath ? `https://image.tmdb.org/t/p/w300${posterPath}` : "";
+  showMovieDetail(tmdbId, { title, posterUrl });
+  btn.disabled = false;
+  btn.textContent = "Add";
 }
 
-// ── Torrent picker ────────────────────────────────────────────────────────────
+// ── Movie detail modal ────────────────────────────────────────────────────────
 
-function showTorrentPicker(confirmData, movieTitle, posterPath) {
-  const ipt      = confirmData.ipt || {};
-  const plex     = confirmData.plex || {};
-  const imdbId   = confirmData.imdb_id || "";
-  const year     = confirmData.year || "";
-  const allRes   = ipt.all_results || [];
-  const filtered = ipt.results || [];
-  const best     = ipt.best;
+function showMovieDetail(tmdbId, { title = "", posterUrl = "", year = "" } = {}) {
+  closeDetail();
 
-  // Which results to show — filtered (above current quality) if available, else all
-  const rows = filtered.length > 0 ? filtered : allRes;
+  const posterHtml = posterUrl
+    ? `<img class="detail-poster" src="${esc(posterUrl)}" alt="">`
+    : `<div class="detail-poster detail-poster-ph ${phClass(title)}">${esc((title || "?").charAt(0).toUpperCase())}</div>`;
 
-  const posterSrc = posterPath
-    ? (posterPath.startsWith("http") ? posterPath : `https://image.tmdb.org/t/p/w92${posterPath}`)
-    : null;
-  const posterHtml = posterSrc
-    ? `<img src="${esc(posterSrc)}" alt="">`
-    : `<div class="picker-poster-ph ${phClass(movieTitle)}">${esc((movieTitle || "?").charAt(0).toUpperCase())}</div>`;
+  const html = `<div class="detail-overlay" id="detail-overlay" onclick="if(event.target.id==='detail-overlay')closeDetail()">
+    <div class="detail-modal" id="detail-modal">
+      <button class="detail-close" onclick="closeDetail()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
 
-  // Plex status note
-  let plexNote = "";
-  if (plex.found) {
-    const res = formatRes(plex.resolution);
-    if (filtered.length > 0) {
-      plexNote = `<div class="picker-plex-note upgrade">▲ You have ${res} — showing higher quality options</div>`;
-    } else {
-      plexNote = `<div class="picker-plex-note in-library">✓ Already in library at ${res}</div>`;
+      <div class="detail-hero" id="detail-hero">
+        <div class="detail-hero-inner">
+          <div id="detail-poster-wrap">${posterHtml}</div>
+          <div class="detail-hero-text">
+            <h2 class="detail-title">${esc(title)}${year ? ` <span class="detail-year">(${esc(String(year))})</span>` : ""}</h2>
+            <div class="detail-attrs" id="detail-attrs">
+              <div class="skeleton-line" style="width:180px;height:12px"></div>
+            </div>
+            <p class="detail-tagline" id="detail-tagline"></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-body">
+        <div id="detail-overview-wrap">
+          <div class="skeleton-line"></div>
+          <div class="skeleton-line" style="width:88%"></div>
+          <div class="skeleton-line" style="width:72%"></div>
+        </div>
+        <div id="detail-versions">
+          <div style="padding:24px 0;text-align:center"><div class="spinner"></div></div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+
+  document.body.insertAdjacentHTML("beforeend", html);
+
+  // Fire both fetches in parallel
+  fetch(`/api/movies/details/${tmdbId}`)
+    .then(r => r.ok ? r.json() : null)
+    .then(data => { if (data) _fillDetailHero(data); })
+    .catch(() => {});
+
+  fetch("/api/movies/confirm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tmdb_id: tmdbId }),
+  })
+    .then(r => r.ok ? r.json() : r.json().then(d => Promise.reject(d.detail || "Error")))
+    .then(data => _fillDetailVersions(data))
+    .catch(err => {
+      const el = document.getElementById("detail-versions");
+      if (el) el.innerHTML = `<p style="color:var(--danger);padding:16px 0">${esc(String(err))}</p>`;
+    });
+}
+
+function _fillDetailHero(data) {
+  const hero = document.getElementById("detail-hero");
+  if (!hero) return;
+
+  // Backdrop
+  if (data.backdrop_url) {
+    hero.style.backgroundImage = `url(${data.backdrop_url})`;
+    hero.classList.add("has-backdrop");
+  }
+
+  // Update poster if we now have a better one
+  if (data.poster_url) {
+    const wrap = document.getElementById("detail-poster-wrap");
+    if (wrap) {
+      wrap.innerHTML = `<img class="detail-poster" src="${esc(data.poster_url)}" alt="">`;
     }
   }
 
+  // Title with year
+  const titleEl = hero.querySelector(".detail-title");
+  if (titleEl && data.title) {
+    titleEl.innerHTML = `${esc(data.title)}${data.year ? ` <span class="detail-year">(${data.year})</span>` : ""}`;
+  }
+
+  // Attrs: rating · runtime · genres
+  const attrsEl = document.getElementById("detail-attrs");
+  if (attrsEl) {
+    const parts = [];
+    if (data.vote_average) parts.push(`<span class="detail-rating">★ ${data.vote_average}</span>`);
+    if (data.runtime)      parts.push(`<span>${esc(data.runtime)}</span>`);
+    if (data.genres?.length) parts.push(`<span>${data.genres.slice(0,3).map(esc).join(", ")}</span>`);
+    attrsEl.innerHTML = parts.join(`<span class="detail-attr-sep"> · </span>`) || "";
+  }
+
+  // Tagline
+  const taglineEl = document.getElementById("detail-tagline");
+  if (taglineEl && data.tagline) taglineEl.textContent = data.tagline;
+
+  // Overview
+  const ovWrap = document.getElementById("detail-overview-wrap");
+  if (ovWrap) {
+    ovWrap.innerHTML = data.overview
+      ? `<p class="detail-overview">${esc(data.overview)}</p>`
+      : "";
+  }
+}
+
+function _fillDetailVersions(confirmData) {
+  const el = document.getElementById("detail-versions");
+  if (!el) return;
+
+  const ipt      = confirmData.ipt || {};
+  const plex     = confirmData.plex || {};
+  const imdbId   = confirmData.imdb_id || "";
+  const allRes   = ipt.all_results || [];
+  const filtered = ipt.results || [];
+  const best     = ipt.best;
+  const inPlex   = plex.found;
+  const plexRes  = inPlex ? formatRes(plex.resolution) : null;
+
+  // Plex status badge
+  let plexBadge = "";
+  if (inPlex) {
+    const upgrading = filtered.length > 0;
+    plexBadge = `<span class="plex-status-badge${upgrading ? " needs-upgrade" : ""}">
+      ${upgrading ? `▲ ${plexRes} in Plex` : `✓ ${plexRes} in Plex`}
+    </span>`;
+  }
+
+  // Section heading
+  let heading = "";
+  if (!ipt.configured) {
+    heading = "Versions";
+  } else if (inPlex && filtered.length === 0 && allRes.length > 0) {
+    heading = "Available Versions";
+  } else if (inPlex && filtered.length > 0) {
+    heading = "Upgrade";
+  } else {
+    heading = "Add to Library";
+  }
+
+  // Which rows to show
+  const rows = (inPlex && filtered.length > 0) ? filtered : allRes;
+
   let rowsHtml = "";
   if (!ipt.configured) {
-    rowsHtml = `<div class="state-box" style="padding:30px 0"><p>IPTorrents is not configured.</p></div>`;
+    rowsHtml = `<p class="detail-ipt-note">IPTorrents is not configured.</p>`;
   } else if (rows.length === 0) {
-    rowsHtml = `<div class="state-box" style="padding:30px 0"><p>No results found on IPTorrents.</p></div>`;
+    rowsHtml = `<p class="detail-ipt-note">No results found on IPTorrents.</p>`;
   } else {
     rowsHtml = rows.map(r => {
-      const isRec  = best && r.torrent_id === best.torrent_id;
-      const res    = r.resolution || "";
-      const sizeGb = r.size_gb ? `${r.size_gb} GB` : "";
-      const seeds  = r.seeders != null ? `${r.seeders} seeds` : "";
+      const isRec   = best && r.torrent_id === best.torrent_id;
+      const res     = r.resolution || "";
+      const sizeGb  = r.size_gb ? `${r.size_gb} GB` : "";
+      const seeds   = r.seeders != null ? `${r.seeders} seeds` : "";
       const fitness = r.size_fitness && r.size_fitness !== "ideal" ? r.size_fitness : "";
-      const dvWarn = r.dv_only ? `<span class="tag-warn">DV Only</span>` : "";
-      const recTag = isRec ? `<span class="tag-rec">Recommended</span>` : "";
-
-      // Extract release group from title (last segment after last hyphen or period-separated)
-      let group = "";
-      const m = r.title.match(/-([A-Za-z0-9]+)$/);
-      if (m) group = m[1];
-
+      const dvWarn  = r.dv_only ? `<span class="tag-warn">DV Only</span>` : "";
+      const recTag  = isRec ? `<span class="tag-rec">Recommended</span>` : "";
       const tags = [sizeGb, seeds, fitness ? `<span style="color:var(--warning)">${esc(fitness)}</span>` : ""]
         .filter(Boolean)
         .map(t => `<span class="torrent-tag">${typeof t === "string" ? esc(t) : t}</span>`)
@@ -632,31 +727,15 @@ function showTorrentPicker(confirmData, movieTitle, posterPath) {
     }).join("");
   }
 
-  const html = `<div class="modal-overlay" id="picker-overlay" onclick="if(event.target===this)closePicker()">
-    <div class="picker-modal">
-      <div class="picker-head">
-        <div class="picker-poster">${posterHtml}</div>
-        <div class="picker-movie-info">
-          <div class="picker-movie-title">${esc(movieTitle)}</div>
-          <div class="picker-movie-meta">${esc(String(year))}${ipt.search_method ? ` · via ${esc(ipt.search_method)}` : ""}</div>
-        </div>
-        <button class="picker-close" onclick="closePicker()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-          </svg>
-        </button>
-      </div>
-      ${rows.length > 0 ? `<div class="picker-subhead">${rows.length} option${rows.length !== 1 ? "s" : ""} available</div>` : ""}
-      <div class="picker-list">${rowsHtml}</div>
-      ${plexNote}
-    </div>
-  </div>`;
-
-  document.body.insertAdjacentHTML("beforeend", html);
+  el.innerHTML = `<div class="detail-section-heading">
+    <span>${esc(heading)}</span>
+    ${plexBadge}
+  </div>
+  <div class="detail-torrent-list">${rowsHtml}</div>`;
 }
 
-function closePicker() {
-  document.getElementById("picker-overlay")?.remove();
+function closeDetail() {
+  document.getElementById("detail-overlay")?.remove();
 }
 
 async function grabTorrent(torrentUrl, torrentTitle, imdbId, btn) {
@@ -676,7 +755,7 @@ async function grabTorrent(torrentUrl, torrentTitle, imdbId, btn) {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || res.statusText);
 
-    closePicker();
+    closeDetail();
     toast("Torrent sent to seedbox", "success");
     delete state.libCache.movies;
     openDrawer();
@@ -740,18 +819,7 @@ async function openMovieCard(card) {
     return;
   }
 
-  try {
-    const res = await fetch("/api/movies/confirm", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tmdb_id: tmdbId }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || res.statusText);
-    showTorrentPicker(data, title, posterUrl);
-  } catch (err) {
-    toast("Could not check availability: " + err.message, "error");
-  }
+  showMovieDetail(tmdbId, { title, posterUrl });
 }
 
 // ── Activity / Jobs ───────────────────────────────────────────────────────────

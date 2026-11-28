@@ -209,7 +209,8 @@ def get_tmdb_details(tmdb_id: int, api_key: str) -> dict | None:
         data = _get(f"/movie/{tmdb_id}", {"api_key": api_key, "language": "en-US"})
         yr_str = (data.get("release_date") or "")[:4]
         yr = int(yr_str) if yr_str.isdigit() else None
-        poster = data.get("poster_path")
+        poster   = data.get("poster_path")
+        backdrop = data.get("backdrop_path")
         return {
             "tmdb_id":        data["id"],
             "imdb_id":        data.get("imdb_id") or "",   # e.g. "tt1234567"
@@ -217,6 +218,7 @@ def get_tmdb_details(tmdb_id: int, api_key: str) -> dict | None:
             "year":           yr,
             "overview":       (data.get("overview") or "")[:500],
             "poster_url":     f"{TMDB_IMG}{poster}" if poster else None,
+            "backdrop_url":   f"https://image.tmdb.org/t/p/w1280{backdrop}" if backdrop else None,
             "formatted_name": f"{data['title']} ({yr_str})" if yr_str else data["title"],
             "tagline":        data.get("tagline") or "",
             "vote_average":   data.get("vote_average"),

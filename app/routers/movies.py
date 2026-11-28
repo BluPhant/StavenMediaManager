@@ -97,6 +97,31 @@ def search_movies(q: str = Query(..., min_length=1), year: int | None = None):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@router.get("/details/{tmdb_id}")
+def movie_details(tmdb_id: int):
+    """Full TMDB details for the movie detail modal (overview, backdrop, genres, etc.)."""
+    if not settings.tmdb_api_key:
+        raise HTTPException(status_code=503, detail="TMDB_API_KEY is not configured.")
+    details = get_tmdb_details(tmdb_id, settings.tmdb_api_key)
+    if not details:
+        raise HTTPException(status_code=404, detail="Movie not found on TMDB.")
+    runtime = details.get("runtime")
+    runtime_str = f"{runtime // 60}h {runtime % 60}m" if runtime else ""
+    return {
+        "tmdb_id":      details["tmdb_id"],
+        "imdb_id":      details["imdb_id"],
+        "title":        details["title"],
+        "year":         details["year"],
+        "overview":     details["overview"],
+        "tagline":      details["tagline"],
+        "vote_average": round(details["vote_average"], 1) if details.get("vote_average") else None,
+        "runtime":      runtime_str,
+        "genres":       details["genres"][:3],
+        "poster_url":   details["poster_url"],
+        "backdrop_url": details.get("backdrop_url"),
+    }
+
+
 @router.get("/plex-check")
 def plex_check_single(tmdb_id: int):
     """
