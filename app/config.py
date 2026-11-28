@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     qbittorrent_ssh_pass: str = ""
     qbittorrent_ssh_key_path: str = ""
     qbittorrent_download_root: str = ""
-    qbittorrent_threads: int = 4
+    qbittorrent_threads: int = 16
 
     # ── IPTorrents search (optional) ──────────────────────────────────────
     # IPTORRENTS_USER_ID   numeric user ID shown on your profile page

@@ -181,7 +181,11 @@ def _fix_path_permissions(path: str) -> None:
 def _download_single_sftp(remote_path: str, local_path: str,
                            size_bytes: int, threads: int,
                            cancel_check=None) -> None:
-    """Download one file via SFTP using N parallel range-segment curl processes."""
+    """Download one file via SFTP using N parallel range-segment curl processes.
+
+    Each segment streams directly into the final file at the correct offset via
+    os.pwrite — no .part files, no merge pass, disk is written exactly once.
+    """
     parent = os.path.dirname(local_path) or "."
     os.makedirs(parent, exist_ok=True)
     _fix_path_permissions(parent)
@@ -206,40 +210,63 @@ def _download_single_sftp(remote_path: str, local_path: str,
         return
 
     seg_size = size_bytes // threads
-    segments = []
+    segments: list[tuple[int, int]] = []  # (start, end) byte offsets
     for i in range(threads):
         start = i * seg_size
         end = (start + seg_size - 1) if i < threads - 1 else (size_bytes - 1)
-        segments.append((f"{start}-{end}", f"{local_path}.part{i}"))
+        segments.append((start, end))
 
     logger.info(f"sftp ↓ start  {filename}  {size_bytes/1024/1024:.1f} MB  {threads} segments")
 
+    # Pre-allocate the final file so all segments can write concurrently
+    with open(local_path, "wb") as f:
+        if size_bytes > 0:
+            f.seek(size_bytes - 1)
+            f.write(b"\0")
+
     errors: list[str] = []
     procs: list[subprocess.Popen] = []
+    lock = threading.Lock()
 
-    def _run_seg(byte_range: str, seg_path: str) -> None:
-        cmd = _curl_sftp_base() + ["--output", seg_path, "--range", byte_range, url]
-        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        procs.append(p)
-        _, stderr = p.communicate()
-        procs.remove(p)
-        if p.returncode != 0:
-            errors.append(stderr.decode(errors="replace").strip())
+    def _run_seg(start: int, end: int) -> None:
+        byte_range = f"{start}-{end}"
+        cmd = _curl_sftp_base() + ["--output", "-", "--range", byte_range, url]
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with lock:
+            procs.append(p)
+        try:
+            pos = start
+            fd = os.open(local_path, os.O_WRONLY)
+            try:
+                while chunk := p.stdout.read(256 * 1024):
+                    os.pwrite(fd, chunk, pos)
+                    pos += len(chunk)
+            finally:
+                os.close(fd)
+            _, stderr = p.communicate()
+            if p.returncode != 0:
+                with lock:
+                    errors.append(stderr.decode(errors="replace").strip())
+        finally:
+            with lock:
+                if p in procs:
+                    procs.remove(p)
 
     threads_list = [
-        threading.Thread(target=_run_seg, args=(br, sp), daemon=True)
-        for br, sp in segments
+        threading.Thread(target=_run_seg, args=(s, e), daemon=True)
+        for s, e in segments
     ]
     for t in threads_list:
         t.start()
 
     while any(t.is_alive() for t in threads_list):
         if cancel_check and cancel_check():
-            for p in list(procs):
-                try:
-                    p.terminate()
-                except Exception:
-                    pass
+            with lock:
+                for p in list(procs):
+                    try:
+                        p.terminate()
+                    except Exception:
+                        pass
             raise InterruptedError("Download cancelled")
         time.sleep(1.0)
 
@@ -247,15 +274,12 @@ def _download_single_sftp(remote_path: str, local_path: str,
         t.join()
 
     if errors:
+        # Clean up partial file
+        try:
+            os.remove(local_path)
+        except OSError:
+            pass
         raise RuntimeError(f"Segment download failed: {errors[0]}")
-
-    logger.info(f"sftp ↓ merge  {filename}")
-    with open(local_path, "wb") as out:
-        for _, seg_path in segments:
-            with open(seg_path, "rb") as seg:
-                while chunk := seg.read(1024 * 1024):
-                    out.write(chunk)
-            os.remove(seg_path)
 
     _fix_path_permissions(local_path)
     elapsed = max(time.monotonic() - t_start, 0.001)
