@@ -444,7 +444,6 @@ class QbittorrentSource(BaseSource):
                     os.path.getsize(os.path.join(r, f))
                     for r, _, files in os.walk(dest_dir)
                     for f in files
-                    if not re.search(r"\.part\d+$", f)
                 )
             except OSError:
                 current = 0
