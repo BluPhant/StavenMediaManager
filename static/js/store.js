@@ -926,13 +926,37 @@ function renderDrawer() {
         const badge = m.status === "upgrading"
           ? `<span class="job-status-badge badge-upgrading">${label}</span>`
           : `<span class="job-status-badge badge-running">${label}</span>`;
+
+        // Two-phase progress: 0-50% = seedbox download, 50-100% = local copy
+        const sbxPct  = m.sbx_pct  != null ? Math.min(m.sbx_pct,  100) : null;
+        const jobPct  = m.job_pct  != null ? Math.min(m.job_pct,  100) : null;
+
+        // Phase widths within their half of the bar
+        const sbxFill  = sbxPct  != null ? (sbxPct  / 100 * 50) : 0;
+        const jobFill  = jobPct  != null ? (jobPct  / 100 * 50) : 0;
+
+        // Phase 1 pulsing only if actively downloading (no pct yet = unknown)
+        const sbxClass = sbxPct == null ? "sbx-seg pulse" : "sbx-seg";
+        // Phase 2 only appears once local copy has started
+        const jobSeg   = jobPct != null
+          ? `<div class="job-seg" style="width:${jobFill}%"></div>`
+          : "";
+
+        const pctLabel = sbxPct != null
+          ? (jobPct != null ? `${Math.round(50 + jobFill)}%` : `${Math.round(sbxFill)}%`)
+          : "";
+
         return `<div class="job-item running">
           <div class="job-row1">
             <span class="job-type-icon">⬇</span>
             <span class="job-name">${esc(m.title)}${m.year ? ` (${m.year})` : ""}</span>
             ${badge}
           </div>
-          <div class="job-progress"><div class="job-progress-fill seedbox-pulse"></div></div>
+          <div class="job-progress split-progress">
+            <div class="${sbxClass}" style="width:${sbxFill}%"></div>
+            ${jobSeg}
+            ${pctLabel ? `<span class="split-pct">${pctLabel}</span>` : ""}
+          </div>
         </div>`;
       }).join("");
   }

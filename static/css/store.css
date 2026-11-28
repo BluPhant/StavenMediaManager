@@ -600,13 +600,55 @@ body {
 }
 .badge-upgrading { background: rgba(124,58,237,.2); color: #a78bfa; }
 
-@keyframes seedbox-pulse {
-  0%, 100% { width: 15%; opacity: .7; }
-  50%       { width: 55%; opacity: 1;  }
+/* ── Split progress bar (seedbox ½ + local copy ½) ──────────────── */
+.split-progress {
+  position: relative;
+  overflow: visible;
 }
-.seedbox-pulse {
-  animation: seedbox-pulse 2s ease-in-out infinite;
-  background: var(--info) !important;
+.split-progress::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -1px;
+  width: 1px;
+  height: 4px;
+  background: var(--muted);
+  opacity: .5;
+}
+.sbx-seg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  background: var(--info);
+  border-radius: 2px;
+  transition: width .6s ease;
+}
+.sbx-seg.pulse {
+  animation: sbx-indeterminate 2s ease-in-out infinite;
+  background: var(--info);
+}
+@keyframes sbx-indeterminate {
+  0%   { left: 0;   width: 10%; opacity: .6; }
+  50%  { left: 15%; width: 20%; opacity: 1;  }
+  100% { left: 0;   width: 10%; opacity: .6; }
+}
+.job-seg {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  height: 100%;
+  background: #22c55e;
+  border-radius: 2px;
+  transition: width .6s ease;
+}
+.split-pct {
+  position: absolute;
+  right: 0;
+  top: -14px;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .job-item {

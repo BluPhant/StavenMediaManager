@@ -204,6 +204,8 @@ def confirm_movie(req: ConfirmRequest, db: Session = Depends(get_db)):
 def movies_active(db: Session = Depends(get_db)):
     """Movies grabbed in the last 72h but not yet imported — downloading on seedbox."""
     from datetime import datetime, timedelta
+    from ..models import Job
+
     cutoff = datetime.utcnow() - timedelta(hours=72)
     rows = (
         db.query(MovieSearch)
@@ -214,17 +216,61 @@ def movies_active(db: Session = Depends(get_db)):
         .order_by(MovieSearch.last_searched.desc())
         .all()
     )
-    return [
-        {
+
+    # Fetch real seedbox progress from rTorrent (best-effort)
+    sbx_live: dict[str, float] = {}   # hash → pct
+    try:
+        from ..services.sources import get_active_source
+        src = get_active_source()
+        if src:
+            for item in src.list_active():
+                sbx_live[item["hash"].upper()] = item["pct"]
+    except Exception:
+        pass
+
+    # Fetch running/pending Job progress for movies (local-copy phase)
+    active_jobs = (
+        db.query(Job)
+        .filter(Job.category == "movies", Job.status.in_(["running", "pending"]))
+        .all()
+    )
+    job_pct_by_name: dict[str, int] = {j.item_name: (j.progress or 0) for j in active_jobs}
+
+    result = []
+    for r in rows:
+        # Seedbox phase: use live rTorrent pct if we have the hash, else DB cache
+        if r.sbx_hash and r.sbx_hash.upper() in sbx_live:
+            sbx_pct = sbx_live[r.sbx_hash.upper()]
+            # Persist updated pct to DB
+            try:
+                r.sbx_pct = int(sbx_pct)
+                r.sbx_checked_at = datetime.utcnow()
+                db.commit()
+            except Exception:
+                db.rollback()
+        else:
+            sbx_pct = r.sbx_pct if r.sbx_pct is not None else None
+
+        # Local-copy phase: check if any Job matches this movie by title fragment
+        job_pct = None
+        if r.title:
+            title_lc = r.title.lower()
+            for name, pct in job_pct_by_name.items():
+                if title_lc in name.lower():
+                    job_pct = pct
+                    break
+
+        result.append({
             "imdb_id":    r.imdb_id,
             "tmdb_id":    r.tmdb_id,
             "title":      r.title,
             "year":       r.year,
             "status":     r.status,
             "poster_url": r.poster_url,
-        }
-        for r in rows
-    ]
+            "sbx_pct":    sbx_pct,    # 0-100 seedbox download, None if unknown
+            "job_pct":    job_pct,    # 0-100 local copy, None if not copying yet
+        })
+    return result
 
 
 @router.get("/history")
