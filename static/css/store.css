@@ -282,6 +282,41 @@ body {
   margin-bottom: 14px;
 }
 .section-heading + .section-heading { margin-top: 32px; }
+.library-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sort-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.sort-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.sort-select {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 3px 24px 3px 8px;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23888' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  cursor: pointer;
+}
+.sort-select:hover { border-color: var(--text-dim); }
+.sort-select:focus { outline: none; border-color: var(--accent); }
 
 /* ── Card grid ───────────────────────────────────────────────── */
 .card-grid {

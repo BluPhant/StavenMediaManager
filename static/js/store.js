@@ -240,14 +240,60 @@ function renderLibrary(catId) {
 
 // ── Movies ────────────────────────────────────────────────────────────────────
 
+const SORT_OPTIONS = [
+  { value: "plex",       label: "Plex Order" },
+  { value: "title",      label: "Title A–Z" },
+  { value: "year_desc",  label: "Year ↓" },
+  { value: "year_asc",   label: "Year ↑" },
+  { value: "res_desc",   label: "Resolution ↓" },
+  { value: "added_desc", label: "Recently Added" },
+];
+
+function getSortOrder() {
+  try { return localStorage.getItem("movie_sort") || "plex"; } catch (_) { return "plex"; }
+}
+function setSortOrder(val) {
+  try { localStorage.setItem("movie_sort", val); } catch (_) {}
+}
+
+function sortMovieItems(items, sort) {
+  return [...items].sort((a, b) => {
+    switch (sort) {
+      case "title":
+        return (a.title || "").localeCompare(b.title || "");
+      case "year_desc":
+        return (b.year || 0) - (a.year || 0);
+      case "year_asc":
+        return (a.year || 0) - (b.year || 0);
+      case "res_desc":
+        return (b.resolution_rank ?? -1) - (a.resolution_rank ?? -1);
+      case "added_desc":
+        return (b.added_at || 0) - (a.added_at || 0);
+      default: // plex
+        return (a.title_sort || a.title || "").toLowerCase()
+          .localeCompare((b.title_sort || b.title || "").toLowerCase());
+    }
+  });
+}
+
 function renderMovieLibrary(items) {
   if (!items || items.length === 0) {
     showEmpty("No movies in your library yet.", "Search above to add movies.");
     return;
   }
 
+  const sort        = getSortOrder();
   const downloading = items.filter(m => m.status === "downloading" || m.status === "queued");
-  const library     = items.filter(m => m.status === "in_library");
+  const library     = sortMovieItems(items.filter(m => m.status === "in_library"), sort);
+
+  const sortDropdown = `<div class="sort-wrap">
+    <label class="sort-label">Sort</label>
+    <select class="sort-select" onchange="onMovieSortChange(this.value)">
+      ${SORT_OPTIONS.map(o =>
+        `<option value="${o.value}"${sort === o.value ? " selected" : ""}>${o.label}</option>`
+      ).join("")}
+    </select>
+  </div>`;
 
   let html = "";
 
@@ -259,7 +305,9 @@ function renderMovieLibrary(items) {
   }
 
   if (library.length > 0) {
-    html += `<div class="section-heading${downloading.length ? " mt-section" : ""}">Library</div>
+    html += `<div class="section-heading${downloading.length ? " mt-section" : ""} library-heading">
+      Library${sortDropdown}
+    </div>
     <div class="card-grid">
       ${library.map(m => movieCard(m)).join("")}
     </div>`;
@@ -267,6 +315,12 @@ function renderMovieLibrary(items) {
 
   $content.innerHTML = html;
   setupPosterObserver();
+}
+
+function onMovieSortChange(val) {
+  setSortOrder(val);
+  const data = state.libCache["movies"];
+  if (data) renderMovieLibrary(data.items);
 }
 
 // ── Poster lazy-loading via IntersectionObserver ──────────────────────────────

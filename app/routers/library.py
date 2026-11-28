@@ -203,7 +203,9 @@ def library_movies():
                 "imdb_id": imdb_id,
                 "tmdb_id": tmdb_id,
                 "title": entry.get("title", ""),
+                "title_sort": entry.get("title_sort") or entry.get("title", ""),
                 "year": entry.get("year"),
+                "added_at": entry.get("added_at"),
                 "resolution": resolution,
                 "resolution_rank": res_rank,
                 "poster_url": poster_url,
@@ -227,7 +229,9 @@ def library_movies():
                 "imdb_id": iid,
                 "tmdb_id": tmdb_id,
                 "title": match.formatted_name,
+                "title_sort": match.formatted_name,
                 "year": match.year,
+                "added_at": None,
                 "resolution": None,
                 "resolution_rank": -1,
                 "poster_url": poster_url,
@@ -238,7 +242,7 @@ def library_movies():
 
         def _sort(x):
             order = {"downloading": 0, "queued": 1, "in_library": 2}
-            return (order.get(x["status"], 3), (x["title"] or "").lower())
+            return (order.get(x["status"], 3), (x["title_sort"] or x["title"] or "").lower())
 
         items.sort(key=_sort)
         return {"items": items, "total": len(items)}

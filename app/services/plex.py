@@ -192,12 +192,14 @@ def _get_library() -> dict[str, dict]:
                     break
                 break
             lib[imdb_id] = {
-                "title":      item.get("title", ""),
-                "year":       item.get("year"),
-                "resolution": resolution,
-                "plex_path":  plex_path,
-                "size_bytes": size_bytes,
-                "rating_key": item.get("ratingKey"),
+                "title":       item.get("title", ""),
+                "title_sort":  item.get("titleSort") or item.get("title", ""),
+                "year":        item.get("year"),
+                "resolution":  resolution,
+                "plex_path":   plex_path,
+                "size_bytes":  size_bytes,
+                "rating_key":  item.get("ratingKey"),
+                "added_at":    item.get("addedAt"),
             }
 
         _library_cache    = lib
