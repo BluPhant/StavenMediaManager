@@ -200,6 +200,28 @@ def confirm_movie(req: ConfirmRequest, db: Session = Depends(get_db)):
     }
 
 
+@router.get("/active")
+def movies_active(db: Session = Depends(get_db)):
+    """Movies grabbed but not yet imported — downloading on seedbox."""
+    rows = (
+        db.query(MovieSearch)
+        .filter(MovieSearch.status.in_(["grabbed", "upgrading", "pending"]))
+        .order_by(MovieSearch.last_searched.desc())
+        .all()
+    )
+    return [
+        {
+            "imdb_id":    r.imdb_id,
+            "tmdb_id":    r.tmdb_id,
+            "title":      r.title,
+            "year":       r.year,
+            "status":     r.status,
+            "poster_url": r.poster_url,
+        }
+        for r in rows
+    ]
+
+
 @router.get("/history")
 def movie_history(db: Session = Depends(get_db)):
     """All searched movies, newest first."""

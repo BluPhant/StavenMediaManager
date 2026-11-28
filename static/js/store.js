@@ -112,6 +112,7 @@ const state = {
   searchQuery: "",
   libCache: {},      // { catId: { items, total } }
   jobs: [],
+  activeMovies: [],  // grabbed/upgrading — downloading on seedbox
   drawerOpen: false,
   pollTimer: null,
   searchTimer: null,
@@ -841,16 +842,18 @@ async function openMovieCard(card) {
 
 async function pollJobs() {
   try {
-    const res = await fetch("/api/jobs?limit=30");
-    if (!res.ok) return;
-    const data = await res.json();
-    state.jobs = Array.isArray(data) ? data : (data.jobs || []);
+    const [jobsRes, activeRes] = await Promise.all([
+      fetch("/api/jobs?limit=30"),
+      fetch("/api/movies/active"),
+    ]);
+    if (jobsRes.ok) {
+      const data = await jobsRes.json();
+      state.jobs = Array.isArray(data) ? data : (data.jobs || []);
+    }
+    state.activeMovies = activeRes.ok ? await activeRes.json() : [];
     updateActivityBtn();
     if (state.drawerOpen) renderDrawer();
-    // Live-update card progress for downloading movies
-    if (state.cat === "movies" && !state.searching) {
-      refreshDownloadingCards();
-    }
+    if (state.cat === "movies" && !state.searching) refreshDownloadingCards();
   } catch (_) {}
 }
 
@@ -860,10 +863,11 @@ function startPoll() {
 }
 
 function updateActivityBtn() {
-  const active = state.jobs.filter(j => j.status === "running" || j.status === "pending");
-  const hasActive = active.length > 0;
+  const activeJobs = state.jobs.filter(j => j.status === "running" || j.status === "pending");
+  const total = activeJobs.length + (state.activeMovies?.length || 0);
+  const hasActive = total > 0;
   $activityBtn.classList.toggle("has-active", hasActive);
-  $activityCount.textContent = hasActive ? active.length : "";
+  $activityCount.textContent = hasActive ? total : "";
   $activityCount.style.display = hasActive ? "" : "none";
 }
 
@@ -905,40 +909,68 @@ function closeDrawer() {
 }
 
 function renderDrawer() {
-  if (!state.jobs || state.jobs.length === 0) {
+  const hasJobs    = state.jobs?.length > 0;
+  const hasGrabs   = state.activeMovies?.length > 0;
+
+  if (!hasJobs && !hasGrabs) {
     $drawerBody.innerHTML = `<div class="drawer-empty"><span>No recent activity</span></div>`;
     return;
   }
 
-  $drawerBody.innerHTML = state.jobs.map(j => {
-    const statusBadge = `<span class="job-status-badge badge-${j.status}">${j.status}</span>`;
-    const progress = (j.status === "running" || j.status === "pending")
-      ? `<div class="job-progress"><div class="job-progress-fill" style="width:${j.progress || 0}%"></div></div>`
-      : "";
-    const msgText = j.message
-      ? `<div class="job-msg">${esc(j.message)}</div>`
-      : "";
+  // Grabbed/downloading section (seedbox queue)
+  let grabsHtml = "";
+  if (hasGrabs) {
+    grabsHtml = `<div class="drawer-section-label">On Seedbox</div>` +
+      state.activeMovies.map(m => {
+        const label = m.status === "upgrading" ? "Upgrading" : "Downloading";
+        const badge = m.status === "upgrading"
+          ? `<span class="job-status-badge badge-upgrading">${label}</span>`
+          : `<span class="job-status-badge badge-running">${label}</span>`;
+        return `<div class="job-item running">
+          <div class="job-row1">
+            <span class="job-type-icon">⬇</span>
+            <span class="job-name">${esc(m.title)}${m.year ? ` (${m.year})` : ""}</span>
+            ${badge}
+          </div>
+          <div class="job-progress"><div class="job-progress-fill seedbox-pulse"></div></div>
+        </div>`;
+      }).join("");
+  }
 
-    // Clean up torrent filename for display
-    let displayName = j.item_name || "(unknown)";
-    // Strip common quality tags to make names readable
-    displayName = displayName
-      .replace(/\.(mkv|mp4|avi)$/i, "")
-      .replace(/\b(2160p|1080p|720p|WEB[-.]?DL|BluRay|REMUX|HEVC|x265|x264|FLAC|DTS|AAC|DDP?\d*)\b.*/i, "")
-      .replace(/[._]/g, " ")
-      .trim();
-    if (displayName.length > 60) displayName = displayName.slice(0, 57) + "…";
+  // Jobs section
+  let jobsHtml = "";
+  if (hasJobs) {
+    if (hasGrabs) jobsHtml += `<div class="drawer-section-label">Pipeline</div>`;
+    jobsHtml += state.jobs.map(j => {
+      const statusBadge = `<span class="job-status-badge badge-${j.status}">${j.status}</span>`;
+      const progress = (j.status === "running" || j.status === "pending")
+        ? `<div class="job-progress"><div class="job-progress-fill" style="width:${j.progress || 0}%"></div></div>`
+        : "";
+      const msgText = j.message
+        ? `<div class="job-msg">${esc(j.message)}</div>`
+        : "";
 
-    return `<div class="job-item ${j.status}">
-      <div class="job-row1">
-        <span class="job-type-icon">${typeIcon(j.type)}</span>
-        <span class="job-name">${esc(displayName)}</span>
-        ${statusBadge}
-      </div>
-      ${msgText}
-      ${progress}
-    </div>`;
-  }).join("");
+      let displayName = j.item_name || "(unknown)";
+      displayName = displayName
+        .replace(/\.(mkv|mp4|avi)$/i, "")
+        .replace(/\b(2160p|1080p|720p|WEB[-.]?DL|BluRay|REMUX|HEVC|x265|x264|FLAC|DTS|AAC|DDP?\d*)\b.*/i, "")
+        .replace(/[._]/g, " ")
+        .trim();
+      if (displayName.length > 60) displayName = displayName.slice(0, 57) + "…";
+
+      return `<div class="job-item ${j.status}">
+        <div class="job-row1">
+          <span class="job-type-icon">${typeIcon(j.type)}</span>
+          <span class="job-name">${esc(displayName)}</span>
+          ${statusBadge}
+        </div>
+        ${msgText}
+        ${progress}
+      </div>`;
+    }).join("");
+  }
+
+  $drawerBody.innerHTML = grabsHtml + jobsHtml;
 }
 
 // ── State helpers ─────────────────────────────────────────────────────────────
