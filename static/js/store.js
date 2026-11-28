@@ -159,8 +159,12 @@ function buildSidebar() {
 
 function toggleSidebar() {
   const sidebar = document.querySelector(".sidebar");
-  const collapsed = sidebar.classList.toggle("collapsed");
-  try { localStorage.setItem("sidebar_collapsed", collapsed ? "1" : "0"); } catch (_) {}
+  if (window.innerWidth <= 600) {
+    sidebar.classList.toggle("mobile-open");
+  } else {
+    const collapsed = sidebar.classList.toggle("collapsed");
+    try { localStorage.setItem("sidebar_collapsed", collapsed ? "1" : "0"); } catch (_) {}
+  }
 }
 
 function initSidebar() {

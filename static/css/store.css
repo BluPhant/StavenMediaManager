@@ -145,6 +145,28 @@ body {
   min-width: 0;
 }
 
+/* ── Mobile menu button ──────────────────────────────────────── */
+.mobile-menu-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+.mobile-menu-btn:hover { color: var(--text); background: var(--bg-raised); }
+
+@media (max-width: 600px) {
+  .mobile-menu-btn { display: flex; }
+  .sidebar { width: 0; overflow: hidden; }
+  .sidebar.collapsed { width: 0; }
+  .sidebar.mobile-open { width: 192px; overflow: visible; }
+}
+
 /* ── Topbar ──────────────────────────────────────────────────── */
 .topbar {
   height: var(--topbar-h);
