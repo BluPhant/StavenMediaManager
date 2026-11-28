@@ -29,10 +29,11 @@ logger = logging.getLogger(__name__)
 # Results persist in-memory; the page returns immediately and posters fill in on
 # subsequent loads (or when the frontend auto-refreshes after a few seconds).
 
-_poster_cache: dict[str, str | None] = {}   # imdb_id → poster_url (or None = no poster)
-_poster_lock  = threading.Lock()
+_poster_cache:  dict[str, str | None] = {}   # imdb_id → poster_url (or None = no poster)
+_tmdbid_cache:  dict[str, int | None] = {}   # imdb_id → tmdb_id
+_poster_lock   = threading.Lock()
 _poster_queued: set[str] = set()
-_poster_pool  = ThreadPoolExecutor(max_workers=8, thread_name_prefix="poster")
+_poster_pool   = ThreadPoolExecutor(max_workers=8, thread_name_prefix="poster")
 
 
 def _bg_fetch_poster(imdb_id: str) -> None:
@@ -46,15 +47,20 @@ def _bg_fetch_poster(imdb_id: str) -> None:
         with urllib.request.urlopen(url, timeout=5) as resp:  # noqa: S310
             data = json.loads(resp.read())
         results = data.get("movie_results", [])
-        poster = None
-        if results and results[0].get("poster_path"):
-            poster = "https://image.tmdb.org/t/p/w300" + results[0]["poster_path"]
+        poster  = None
+        tmdb_id = None
+        if results:
+            if results[0].get("poster_path"):
+                poster = "https://image.tmdb.org/t/p/w300" + results[0]["poster_path"]
+            tmdb_id = results[0].get("id")
         with _poster_lock:
-            _poster_cache[imdb_id] = poster
+            _poster_cache[imdb_id]  = poster
+            _tmdbid_cache[imdb_id]  = tmdb_id
     except Exception as exc:
         logger.debug(f"Poster fetch failed for {imdb_id}: {exc}")
         with _poster_lock:
             _poster_cache[imdb_id] = None
+            _tmdbid_cache[imdb_id] = None
 
 
 def _get_poster(imdb_id: str, known_url: str | None = None) -> str | None:
@@ -93,19 +99,20 @@ def _norm(s: str) -> str:
 @router.get("/poster/{imdb_id}")
 def library_poster(imdb_id: str):
     """
-    Return cached TMDB poster URL for a single movie.
+    Return cached TMDB poster URL and tmdb_id for a single movie.
     Called by the IntersectionObserver in the frontend — only for cards that
     are near the viewport.  Returns immediately from the in-memory cache;
     if the background fetch hasn't completed yet, ready=false tells the
     frontend to retry after a short delay.
     """
     with _poster_lock:
-        cached = _poster_cache.get(imdb_id, ...)   # Ellipsis = not in cache at all
+        cached      = _poster_cache.get(imdb_id, ...)   # Ellipsis = not in cache at all
+        cached_tmdb = _tmdbid_cache.get(imdb_id)
     if cached is ...:
         # Queue fetch if not already running
         _get_poster(imdb_id)
-        return {"poster_url": None, "ready": False}
-    return {"poster_url": cached, "ready": True}
+        return {"poster_url": None, "tmdb_id": None, "ready": False}
+    return {"poster_url": cached, "tmdb_id": cached_tmdb, "ready": True}
 
 
 @router.get("/search")
@@ -154,11 +161,13 @@ def library_movies():
 
     db = SessionLocal()
     try:
-        # Poster URLs from MovieSearch table (populated during movie search/confirm)
+        # Poster URLs and tmdb_ids from MovieSearch table (populated during movie search/confirm)
+        ms_rows = db.query(MovieSearch).all()
         posters: dict[str, str | None] = {
-            ms.imdb_id: ms.poster_url
-            for ms in db.query(MovieSearch).all()
-            if ms.imdb_id
+            ms.imdb_id: ms.poster_url for ms in ms_rows if ms.imdb_id
+        }
+        db_tmdb_ids: dict[str, int | None] = {
+            ms.imdb_id: ms.tmdb_id for ms in ms_rows if ms.imdb_id
         }
 
         # Active jobs for movies
@@ -188,8 +197,11 @@ def library_movies():
             resolution = entry.get("resolution")
             res_rank = plex_svc.RESOLUTION_RANK.get(str(resolution).lower(), 0) if resolution else 0
             poster_url = _get_poster(imdb_id, known_url=posters.get(imdb_id))
+            with _poster_lock:
+                tmdb_id = db_tmdb_ids.get(imdb_id) or _tmdbid_cache.get(imdb_id)
             items.append({
                 "imdb_id": imdb_id,
+                "tmdb_id": tmdb_id,
                 "title": entry.get("title", ""),
                 "year": entry.get("year"),
                 "resolution": resolution,
@@ -209,8 +221,11 @@ def library_movies():
             if iid in seen_imdb:
                 continue
             poster_url = _get_poster(iid, known_url=posters.get(iid) or match.poster_url)
+            with _poster_lock:
+                tmdb_id = db_tmdb_ids.get(iid) or _tmdbid_cache.get(iid) or match.tmdb_id
             items.append({
                 "imdb_id": iid,
+                "tmdb_id": tmdb_id,
                 "title": match.formatted_name,
                 "year": match.year,
                 "resolution": None,

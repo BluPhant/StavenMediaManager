@@ -239,7 +239,7 @@ body {
 
 /* ── Movie card ──────────────────────────────────────────────── */
 .media-card {
-  cursor: default;
+  cursor: pointer;
   border-radius: var(--radius);
   overflow: hidden;
   background: var(--bg-surface);

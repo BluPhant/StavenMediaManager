@@ -270,7 +270,11 @@ async function fetchPosterForCard(imdbId, card) {
     if (!res.ok) return;
     const data = await res.json();
 
+    // Cache tmdb_id on the card for click-to-open
+    if (data.tmdb_id) card.dataset.tmdbId = String(data.tmdb_id);
+
     if (data.poster_url) {
+      card.dataset.poster = data.poster_url;
       const ph = card.querySelector(".poster-placeholder");
       if (!ph) return;
       const img = new Image();
@@ -304,7 +308,7 @@ function movieCard(m) {
     : "";
 
   const upgradeBadge = m.needs_upgrade
-    ? `<span class="upgrade-badge" onclick="upgradeMovie('${esc(m.imdb_id)}')" title="Grab 4K upgrade">↑ 4K</span>`
+    ? `<span class="upgrade-badge" title="Grab 4K upgrade">↑ 4K</span>`
     : "";
 
   let overlay = "";
@@ -327,7 +331,12 @@ function movieCard(m) {
                     : m.status === "queued" ? " card-queued" : "";
   const needsPoster = !m.poster_url && m.imdb_id ? ` data-needs-poster="${esc(m.imdb_id)}"` : "";
 
-  return `<div class="media-card${statusClass}"${needsPoster}>
+  return `<div class="media-card${statusClass}"${needsPoster}
+    data-imdb-id="${esc(m.imdb_id || "")}"
+    data-tmdb-id="${esc(String(m.tmdb_id || ""))}"
+    data-title="${esc(m.title || "")}"
+    data-poster="${esc(m.poster_url || "")}"
+    onclick="openMovieCard(this)">
     <div class="card-poster">
       ${poster}
       ${qualBadge}${upgradeBadge}
@@ -567,8 +576,11 @@ function showTorrentPicker(confirmData, movieTitle, posterPath) {
   // Which results to show — filtered (above current quality) if available, else all
   const rows = filtered.length > 0 ? filtered : allRes;
 
-  const posterHtml = posterPath
-    ? `<img src="https://image.tmdb.org/t/p/w92${esc(posterPath)}" alt="">`
+  const posterSrc = posterPath
+    ? (posterPath.startsWith("http") ? posterPath : `https://image.tmdb.org/t/p/w92${posterPath}`)
+    : null;
+  const posterHtml = posterSrc
+    ? `<img src="${esc(posterSrc)}" alt="">`
     : `<div class="picker-poster-ph ${phClass(movieTitle)}">${esc((movieTitle || "?").charAt(0).toUpperCase())}</div>`;
 
   // Plex status note
@@ -705,25 +717,40 @@ function renderTVSearchResults(results, q) {
   $content.innerHTML = `<div class="search-results">${html}</div>`;
 }
 
-// ── Upgrade ───────────────────────────────────────────────────────────────────
+// ── Open movie card (library click + upgrade) ─────────────────────────────────
 
-async function upgradeMovie(imdbId) {
-  if (!imdbId) return;
+async function openMovieCard(card) {
+  const imdbId    = card.dataset.imdbId;
+  const title     = card.dataset.title;
+  const posterUrl = card.dataset.poster;
+  let tmdbId = card.dataset.tmdbId ? parseInt(card.dataset.tmdbId, 10) : null;
+
+  // If tmdb_id not cached yet, fetch it now (poster endpoint returns it too)
+  if (!tmdbId && imdbId) {
+    try {
+      const r = await fetch(`/api/library/poster/${encodeURIComponent(imdbId)}`);
+      const d = await r.json();
+      tmdbId = d.tmdb_id || null;
+      if (tmdbId) card.dataset.tmdbId = String(tmdbId);
+    } catch (_) {}
+  }
+
+  if (!tmdbId) {
+    toast("TMDB ID not found — try again in a moment", "error");
+    return;
+  }
+
   try {
-    const res = await fetch("/api/movies/upgrade", {
+    const res = await fetch("/api/movies/confirm", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ imdb_id: imdbId }),
+      body: JSON.stringify({ tmdb_id: tmdbId }),
     });
-    if (!res.ok) {
-      const d = await res.json().catch(() => ({}));
-      throw new Error(d.detail || res.statusText);
-    }
-    toast("4K upgrade queued", "success");
-    delete state.libCache.movies;
-    openDrawer();
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    showTorrentPicker(data, title, posterUrl);
   } catch (err) {
-    toast("Upgrade failed: " + err.message, "error");
+    toast("Could not check availability: " + err.message, "error");
   }
 }
 
