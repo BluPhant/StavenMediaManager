@@ -535,40 +535,32 @@ function renderMovieSearchResults(results, q) {
   }
 
   const html = results.map(r => {
-    const tmdb_id = r.id || r.tmdb_id;
+    const tmdbId  = r.id || r.tmdb_id;
     const title   = r.title || r.name || "";
     const year    = r.release_date ? r.release_date.slice(0, 4) : (r.year || "");
-    const poster  = r.poster_path
-      ? `<img src="https://image.tmdb.org/t/p/w92${esc(r.poster_path)}" alt="${esc(title)}" loading="lazy">`
+    const posterUrl = r.poster_path ? `https://image.tmdb.org/t/p/w92${r.poster_path}` : "";
+    const poster  = posterUrl
+      ? `<img src="${esc(posterUrl)}" alt="${esc(title)}" loading="lazy">`
       : `<div class="result-poster-ph ${phClass(title)}">${esc(title.charAt(0).toUpperCase())}</div>`;
     const overview = r.overview ? `<div class="result-overview">${esc(r.overview)}</div>` : "";
-    const inLib = r.in_library;
+    const inLibBadge = r.in_library
+      ? `<span class="result-inlib-badge">In Library</span>`
+      : "";
 
-    return `<div class="search-result-item" id="result-${tmdb_id}">
+    return `<div class="search-result-item" onclick="showMovieDetail(${tmdbId}, { title: '${esc(title)}', posterUrl: '${esc(posterUrl)}', year: '${esc(year)}' })">
       <div class="result-poster">${poster}</div>
       <div class="result-info">
-        <div class="result-title">${esc(title)}</div>
+        <div class="result-title">${esc(title)} ${inLibBadge}</div>
         <div class="result-meta">${esc(year)}</div>
         ${overview}
       </div>
-      ${inLib
-        ? `<button class="btn-add in-library" disabled>In Library</button>`
-        : `<button class="btn-add" onclick="addMovie(${tmdb_id}, '${esc(title)}', '${esc(r.poster_path || "")}', this)">Add</button>`
-      }
+      <svg class="result-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
     </div>`;
   }).join("");
 
   $content.innerHTML = `<div class="search-results">${html}</div>`;
 }
 
-async function addMovie(tmdbId, title, posterPath, btn) {
-  btn.disabled = true;
-  btn.textContent = "Opening…";
-  const posterUrl = posterPath ? `https://image.tmdb.org/t/p/w300${posterPath}` : "";
-  showMovieDetail(tmdbId, { title, posterUrl });
-  btn.disabled = false;
-  btn.textContent = "Add";
-}
 
 // ── Movie detail modal ────────────────────────────────────────────────────────
 
