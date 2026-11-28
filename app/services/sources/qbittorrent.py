@@ -146,6 +146,29 @@ class _QbtClient:
             return resp.read()
 
 
+# ── FTPS helpers (curl, FTP over TLS) ────────────────────────────────────────
+# FTPS is ~23x faster per connection than SFTP: no SSH channel-window throttle,
+# just TLS over raw TCP.  Enable by setting QBITTORRENT_FTP_ROOT.
+
+def _ftps_url(remote_path: str) -> str:
+    """Convert an absolute server path to an FTPS URL relative to FTP root."""
+    ftp_root = settings.qbittorrent_ftp_root.rstrip("/")
+    rel = remote_path[len(ftp_root):] if remote_path.startswith(ftp_root) else remote_path
+    encoded = "/".join(urllib.parse.quote(seg, safe="") for seg in rel.split("/"))
+    host = settings.qbittorrent_ssh_host
+    port = settings.qbittorrent_ftp_port
+    return f"ftp://{host}:{port}{encoded}"
+
+
+def _curl_ftps_base() -> list[str]:
+    user = settings.qbittorrent_ssh_user or settings.qbittorrent_user
+    return [
+        "curl", "-k", "--ssl-reqd", "--silent", "--show-error",
+        "--retry", "3", "--retry-delay", "5",
+        "--user", f"{user}:{settings.qbittorrent_ssh_pass}",
+    ]
+
+
 # ── SFTP helpers (curl) ───────────────────────────────────────────────────────
 
 def _sftp_url(remote_path: str) -> str:
@@ -176,6 +199,119 @@ def _fix_path_permissions(path: str) -> None:
         os.chown(path, _NOBODY_UID, _NOBODY_GID)
     except OSError:
         pass
+
+
+def _download_single(remote_path: str, local_path: str,
+                      size_bytes: int, threads: int,
+                      cancel_check=None) -> None:
+    """Dispatch to FTPS or SFTP depending on configuration."""
+    if settings.qbittorrent_ftp_root:
+        _download_single_ftps(remote_path, local_path, size_bytes, threads, cancel_check)
+    else:
+        _download_single_sftp(remote_path, local_path, size_bytes, threads, cancel_check)
+
+
+def _download_single_ftps(remote_path: str, local_path: str,
+                           size_bytes: int, threads: int,
+                           cancel_check=None) -> None:
+    """Download one file via FTPS using N parallel range-segment curl processes.
+    Streams directly into the final file at the correct offset — no merge pass.
+    """
+    parent = os.path.dirname(local_path) or "."
+    os.makedirs(parent, exist_ok=True)
+    _fix_path_permissions(parent)
+    filename = os.path.basename(local_path)
+    url = _ftps_url(remote_path)
+    t_start = time.monotonic()
+
+    if size_bytes <= 0 or threads <= 1:
+        logger.info(f"ftps ↓ single  {filename}")
+        if cancel_check and cancel_check():
+            raise InterruptedError("Download cancelled")
+        result = subprocess.run(
+            _curl_ftps_base() + ["--output", local_path, url],
+            capture_output=True, timeout=7200,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"curl ftps failed ({result.returncode}): "
+                f"{result.stderr.decode(errors='replace').strip()}"
+            )
+        _fix_path_permissions(local_path)
+        return
+
+    seg_size = size_bytes // threads
+    segments: list[tuple[int, int]] = []
+    for i in range(threads):
+        start = i * seg_size
+        end = (start + seg_size - 1) if i < threads - 1 else (size_bytes - 1)
+        segments.append((start, end))
+
+    logger.info(f"ftps ↓ start  {filename}  {size_bytes/1024/1024:.1f} MB  {threads} segments")
+
+    with open(local_path, "wb") as f:
+        if size_bytes > 0:
+            f.seek(size_bytes - 1)
+            f.write(b"\0")
+
+    errors: list[str] = []
+    procs: list[subprocess.Popen] = []
+    lock = threading.Lock()
+
+    def _run_seg(start: int, end: int) -> None:
+        cmd = _curl_ftps_base() + ["--output", "-", "--range", f"{start}-{end}", url]
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with lock:
+            procs.append(p)
+        try:
+            pos = start
+            fd = os.open(local_path, os.O_WRONLY)
+            try:
+                while chunk := p.stdout.read(256 * 1024):
+                    os.pwrite(fd, chunk, pos)
+                    pos += len(chunk)
+            finally:
+                os.close(fd)
+            _, stderr = p.communicate()
+            if p.returncode != 0:
+                with lock:
+                    errors.append(stderr.decode(errors="replace").strip())
+        finally:
+            with lock:
+                if p in procs:
+                    procs.remove(p)
+
+    threads_list = [
+        threading.Thread(target=_run_seg, args=(s, e), daemon=True)
+        for s, e in segments
+    ]
+    for t in threads_list:
+        t.start()
+
+    while any(t.is_alive() for t in threads_list):
+        if cancel_check and cancel_check():
+            with lock:
+                for p in list(procs):
+                    try:
+                        p.terminate()
+                    except Exception:
+                        pass
+            raise InterruptedError("Download cancelled")
+        time.sleep(1.0)
+
+    for t in threads_list:
+        t.join()
+
+    if errors:
+        try:
+            os.remove(local_path)
+        except OSError:
+            pass
+        raise RuntimeError(f"Segment download failed: {errors[0]}")
+
+    _fix_path_permissions(local_path)
+    elapsed = max(time.monotonic() - t_start, 0.001)
+    logger.info(f"ftps ↓ done  {filename}  avg {(size_bytes/1024/1024)/elapsed:.1f} MB/s  ({elapsed:.0f}s)")
 
 
 def _download_single_sftp(remote_path: str, local_path: str,
@@ -454,7 +590,8 @@ class QbittorrentSource(BaseSource):
 
         os.makedirs(dest_dir, exist_ok=True)
         _fix_path_permissions(dest_dir)
-        logger.info(f"sftp download: {name}  is_multi={is_multi}  size={total_bytes/1024/1024:.1f} MB")
+        proto = "ftps" if settings.qbittorrent_ftp_root else "sftp"
+        logger.info(f"{proto} download: {name}  is_multi={is_multi}  size={total_bytes/1024/1024:.1f} MB")
 
         t_start  = time.monotonic()
         last_size = [0]
@@ -489,8 +626,8 @@ class QbittorrentSource(BaseSource):
             prog = threading.Thread(target=_progress_loop, daemon=True)
             prog.start()
             try:
-                _download_single_sftp(content_path, local_path, total_bytes, threads,
-                                      cancel_check=cancel_check)
+                _download_single(content_path, local_path, total_bytes, threads,
+                                 cancel_check=cancel_check)
             finally:
                 done_event.set()
                 prog.join(timeout=3)
@@ -506,7 +643,7 @@ class QbittorrentSource(BaseSource):
                 (f"{save_path}/{f}", os.path.join(dest_dir, f), file_sizes.get(f, 0))
                 for f in file_paths
             ]
-            logger.info(f"sftp multi: {name}  {len(transfers)} file(s)  {threads} threads/file")
+            logger.info(f"{proto} multi: {name}  {len(transfers)} file(s)  {threads} threads/file")
 
             done_event = threading.Event()
 
@@ -524,8 +661,8 @@ class QbittorrentSource(BaseSource):
                 for remote, local, fsize in transfers:
                     if cancel_check and cancel_check():
                         raise InterruptedError("Download cancelled")
-                    _download_single_sftp(remote, local, fsize, threads,
-                                          cancel_check=cancel_check)
+                    _download_single(remote, local, fsize, threads,
+                                     cancel_check=cancel_check)
             except InterruptedError:
                 _kill_all()
                 raise
@@ -535,6 +672,6 @@ class QbittorrentSource(BaseSource):
 
         elapsed = max(time.monotonic() - t_start, 0.001)
         avg_mbps = (total_bytes / 1024 / 1024) / elapsed
-        logger.info(f"sftp done  {name}  avg {avg_mbps:.1f} MB/s  ({elapsed:.0f}s)")
+        logger.info(f"{proto} done  {name}  avg {avg_mbps:.1f} MB/s  ({elapsed:.0f}s)")
         if progress_cb:
             progress_cb(100, name, avg_mbps)

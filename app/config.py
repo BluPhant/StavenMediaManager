@@ -66,7 +66,11 @@ class Settings(BaseSettings):
     # QBITTORRENT_SSH_PASS   SSH password
     # QBITTORRENT_SSH_KEY_PATH  path to mounted SSH private key (e.g. /config/ssh/id_rsa)
     # QBITTORRENT_DOWNLOAD_ROOT  absolute path that is the torrent save root on the server
-    # QBITTORRENT_THREADS    parallel SFTP connections per torrent (default 4)
+    # QBITTORRENT_THREADS    parallel connections per torrent (default 16)
+    # QBITTORRENT_FTP_ROOT   set to use FTPS instead of SFTP (much faster — ~135 MB/s vs 58 MB/s)
+    #                        value is the absolute path that is the FTP root on the server
+    #                        e.g. /home/emuhack  (torrent paths below this become FTP-relative)
+    # QBITTORRENT_FTP_PORT   FTP port (default 21)
     qbittorrent_enabled: bool = True
     qbittorrent_url: str = ""
     qbittorrent_user: str = ""
@@ -79,6 +83,8 @@ class Settings(BaseSettings):
     qbittorrent_ssh_key_path: str = ""
     qbittorrent_download_root: str = ""
     qbittorrent_threads: int = 16
+    qbittorrent_ftp_root: str = ""   # e.g. /home/emuhack — enables FTPS when set
+    qbittorrent_ftp_port: int = 21
 
     # ── IPTorrents search (optional) ──────────────────────────────────────
     # IPTORRENTS_USER_ID   numeric user ID shown on your profile page
