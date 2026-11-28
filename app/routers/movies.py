@@ -210,7 +210,7 @@ def movies_active(db: Session = Depends(get_db)):
     rows = (
         db.query(MovieSearch)
         .filter(
-            MovieSearch.status.in_(["grabbed", "upgrading", "pending"]),
+            MovieSearch.status.in_(["grabbed", "pending"]),
             MovieSearch.last_searched >= cutoff,
         )
         .order_by(MovieSearch.last_searched.desc())

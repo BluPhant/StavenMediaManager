@@ -922,10 +922,7 @@ function renderDrawer() {
   if (hasGrabs) {
     grabsHtml = `<div class="drawer-section-label">On Seedbox</div>` +
       state.activeMovies.map(m => {
-        const label = m.status === "upgrading" ? "Upgrading" : "Downloading";
-        const badge = m.status === "upgrading"
-          ? `<span class="job-status-badge badge-upgrading">${label}</span>`
-          : `<span class="job-status-badge badge-running">${label}</span>`;
+        const badge = `<span class="job-status-badge badge-running">Downloading</span>`;
 
         // Two-phase progress: 0-50% = seedbox download, 50-100% = local copy
         const sbxPct  = m.sbx_pct  != null ? Math.min(m.sbx_pct,  100) : null;
