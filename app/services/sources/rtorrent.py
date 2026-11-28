@@ -309,47 +309,67 @@ def _download_single_file(ftp_path: str, local_path: str,
         _fix_path_permissions(local_path)
         return
 
-    # Split into N segments
     seg_size = size_bytes // threads
-    segments = []
+    segments: list[tuple[int, int]] = []
     for i in range(threads):
         start = i * seg_size
         end = (start + seg_size - 1) if i < threads - 1 else (size_bytes - 1)
-        seg_path = f"{local_path}.part{i}"
-        segments.append((f"{start}-{end}", seg_path))
+        segments.append((start, end))
 
     logger.info(
         f"curl ↓ start  {filename}  "
         f"{size_bytes/1024/1024:.1f} MB  {threads} segments"
     )
 
-    errors = []
+    # Pre-allocate so all segments can write concurrently without a merge pass
+    with open(local_path, "wb") as f:
+        if size_bytes > 0:
+            f.seek(size_bytes - 1)
+            f.write(b"\0")
+
+    errors: list[str] = []
     procs: list[subprocess.Popen] = []
+    lock = threading.Lock()
 
-    def _run_seg(byte_range: str, seg_path: str) -> None:
-        cmd = _curl_base() + ["--output", seg_path, "--range", byte_range,
+    def _run_seg(start: int, end: int) -> None:
+        cmd = _curl_base() + ["--output", "-", "--range", f"{start}-{end}",
                                _ftp_url(ftp_path)]
-        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        procs.append(p)
-        _, stderr = p.communicate()
-        procs.remove(p)
-        if p.returncode != 0:
-            errors.append(stderr.decode(errors="replace").strip())
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with lock:
+            procs.append(p)
+        try:
+            pos = start
+            fd = os.open(local_path, os.O_WRONLY)
+            try:
+                while chunk := p.stdout.read(256 * 1024):
+                    os.pwrite(fd, chunk, pos)
+                    pos += len(chunk)
+            finally:
+                os.close(fd)
+            _, stderr = p.communicate()
+            if p.returncode != 0:
+                with lock:
+                    errors.append(stderr.decode(errors="replace").strip())
+        finally:
+            with lock:
+                if p in procs:
+                    procs.remove(p)
 
-    threads_list = []
-    for byte_range, seg_path in segments:
-        t = threading.Thread(target=_run_seg, args=(byte_range, seg_path), daemon=True)
+    threads_list = [
+        threading.Thread(target=_run_seg, args=(s, e), daemon=True)
+        for s, e in segments
+    ]
+    for t in threads_list:
         t.start()
-        threads_list.append(t)
 
-    # Monitor progress + cancellation while segments download
     while any(t.is_alive() for t in threads_list):
         if cancel_check and cancel_check():
-            for p in list(procs):
-                try:
-                    p.terminate()
-                except Exception:
-                    pass
+            with lock:
+                for p in list(procs):
+                    try:
+                        p.terminate()
+                    except Exception:
+                        pass
             raise InterruptedError("Download cancelled")
         time.sleep(1.0)
 
@@ -357,19 +377,11 @@ def _download_single_file(ftp_path: str, local_path: str,
         t.join()
 
     if errors:
+        try:
+            os.remove(local_path)
+        except OSError:
+            pass
         raise RuntimeError(f"Segment download failed: {errors[0]}")
-
-    # Concatenate segments in order
-    logger.info(f"curl ↓ merge   {filename}")
-    with open(local_path, "wb") as out:
-        for _, seg_path in segments:
-            with open(seg_path, "rb") as seg:
-                while True:
-                    chunk = seg.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-            os.remove(seg_path)
 
     _fix_path_permissions(local_path)
     elapsed = max(time.monotonic() - t_start, 0.001)
@@ -653,7 +665,6 @@ class RtorrentSource(BaseSource):
                     os.path.getsize(os.path.join(r, f))
                     for r, _, files in os.walk(dest_dir)
                     for f in files
-                    if not re.search(r"\.part\d+$", f)
                 )
             except OSError:
                 current = 0

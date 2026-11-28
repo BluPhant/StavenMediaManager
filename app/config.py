@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     rtorrent_ftp_host: str = ""
     rtorrent_ftp_port: int = 21
     rtorrent_ftp_root: str = ""
-    rtorrent_ftp_threads: int = 4
+    rtorrent_ftp_threads: int = 16
 
     # ── qBittorrent / seedbox sync (optional) ────────────────────────────
     # QBITTORRENT_URL        e.g. https://username.servername.usbx.me/qbittorrent
