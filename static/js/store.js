@@ -754,11 +754,17 @@ function _fillDetailVersions(confirmData) {
     </span>`;
   }
 
+  // Best available resolution from IPT
+  const bestIptRes  = best ? (best.resolution || "") : (allRes[0] ? (allRes[0].resolution || "") : "");
+  const bestAtPlex  = inPlex && !confirmData.upgrade_available && allRes.length > 0 && !ipt.skipped;
+
   // Section heading
   let heading = "";
   if (!ipt.configured) {
     heading = "Versions";
   } else if (ipt.skipped) {
+    heading = "Versions";
+  } else if (bestAtPlex) {
     heading = "Versions";
   } else if (inPlex && filtered.length === 0 && allRes.length > 0) {
     heading = "Available Versions";
@@ -779,6 +785,9 @@ function _fillDetailVersions(confirmData) {
       Already at 4K.
       <button class="btn-load-ipt" onclick="loadIptOnDemand('${esc(imdbId)}', this)">Load upgrade options</button>
     </p>`;
+  } else if (bestAtPlex) {
+    const resLabel = bestIptRes ? ` (best available: ${esc(bestIptRes)})` : "";
+    rowsHtml = `<p class="detail-ipt-note">Best available${resLabel} already on Plex.</p>`;
   } else if (rows.length === 0) {
     rowsHtml = `<p class="detail-ipt-note">No results found on IPTorrents.</p>`;
   } else {
