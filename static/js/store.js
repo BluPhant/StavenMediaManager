@@ -339,7 +339,7 @@ function setupPosterObserver() {
       delete card.dataset.needsPoster;
       fetchPosterForCard(imdbId, card);
     });
-  }, { root: $content, rootMargin: "400px 0px 0px 0px" });
+  }, { root: $content, rootMargin: "0px 0px 400px 0px" });
 
   document.querySelectorAll("[data-needs-poster]").forEach(card => {
     state.posterObserver.observe(card);
