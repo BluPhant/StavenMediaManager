@@ -191,6 +191,12 @@ def _get_library() -> dict[str, dict]:
                     size_bytes = part.get("size")
                     break
                 break
+            rating_key = item.get("ratingKey")
+            thumb_url = (
+                f"{settings.plex_url}/library/metadata/{rating_key}/thumb"
+                f"?X-Plex-Token={settings.plex_token}"
+                if rating_key and settings.plex_url and settings.plex_token else None
+            )
             lib[imdb_id] = {
                 "title":       item.get("title", ""),
                 "title_sort":  item.get("titleSort") or item.get("title", ""),
@@ -198,7 +204,8 @@ def _get_library() -> dict[str, dict]:
                 "resolution":  resolution,
                 "plex_path":   plex_path,
                 "size_bytes":  size_bytes,
-                "rating_key":  item.get("ratingKey"),
+                "rating_key":  rating_key,
+                "thumb_url":   thumb_url,
                 "added_at":    item.get("addedAt"),
             }
 

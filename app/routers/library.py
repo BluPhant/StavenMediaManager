@@ -211,7 +211,8 @@ def library_movies():
             seen_imdb.add(imdb_id)
             resolution = entry.get("resolution")
             res_rank = plex_svc.RESOLUTION_RANK.get(str(resolution).lower(), 0) if resolution else 0
-            poster_url = _get_poster(imdb_id, known_url=posters.get(imdb_id))
+            # Prefer Plex thumbnail (always fresh, no extra fetch needed)
+            poster_url = entry.get("thumb_url") or _get_poster(imdb_id, known_url=posters.get(imdb_id))
             with _poster_lock:
                 tmdb_id = db_tmdb_ids.get(imdb_id) or _tmdbid_cache.get(imdb_id)
             items.append({
