@@ -893,6 +893,9 @@ body {
 }
 .detail-torrent-list { display: flex; flex-direction: column; gap: 6px; }
 .detail-ipt-note { font-size: 13px; color: var(--text-muted); padding: 12px 0; }
+.btn-load-ipt { font-size: 12px; padding: 4px 10px; border-radius: 4px; border: 1px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; white-space: nowrap; }
+.btn-load-ipt:hover { background: var(--accent); color: #fff; }
+.btn-load-ipt:disabled { opacity: 0.5; cursor: default; }
 
 /* Skeleton shimmer */
 .skeleton-line {

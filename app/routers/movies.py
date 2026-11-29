@@ -169,7 +169,16 @@ def confirm_movie(req: ConfirmRequest, db: Session = Depends(get_db)):
     sbx_info     = _check_seedbox(imdb_id, db)
     plex_rank    = plex_info.get("resolution_rank", -1) if plex_info.get("found") else -1
     runtime_min  = details.get("runtime") or 120
-    ipt_info     = _search_ipt(imdb_id,
+
+    # Skip IPT search when already at 4K — load on demand via /api/movies/ipt
+    _SKIP_RANK = 4
+    if plex_rank >= _SKIP_RANK:
+        ipt_info = {"skipped": True, "results": [], "all_results": [], "cam_results": [],
+                    "best": None, "best_resolution": None, "filtered_by_quality": False,
+                    "current_plex_resolution": plex_info.get("resolution"),
+                    "runtime_minutes": runtime_min, "cam_only": False, "configured": True}
+    else:
+        ipt_info = _search_ipt(imdb_id,
                                runtime_minutes=runtime_min,
                                current_plex_rank=plex_rank,
                                title=details.get("title", ""),
@@ -198,6 +207,28 @@ def confirm_movie(req: ConfirmRequest, db: Session = Depends(get_db)):
         "upgrade_available": upgrade_available,
         "queued":           bool(movie_row.queued) if movie_row else False,
     }
+
+
+@router.get("/ipt")
+def movie_ipt(imdb_id: str, db: Session = Depends(get_db)):
+    """On-demand IPT search for a movie — called when user clicks 'Load options'."""
+    movie = db.query(MovieSearch).filter(MovieSearch.imdb_id == imdb_id).first()
+    runtime_min = 120
+    plex_rank = -1
+    title = ""
+    year = None
+    tmdb_id = None
+    if movie:
+        runtime_min = 120
+        title = movie.title or ""
+        year = movie.year
+        tmdb_id = movie.tmdb_id
+        from ..services import plex as plex_svc
+        plex_info = plex_svc.check_movie(imdb_id)
+        plex_rank = plex_info.get("resolution_rank", -1) if plex_info.get("found") else -1
+    return _search_ipt(imdb_id, runtime_minutes=runtime_min,
+                       current_plex_rank=plex_rank, title=title,
+                       year=year, tmdb_id=tmdb_id)
 
 
 @router.get("/active")

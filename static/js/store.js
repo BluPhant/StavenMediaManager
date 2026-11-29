@@ -678,7 +678,7 @@ function showMovieDetail(tmdbId, { title = "", posterUrl = "", year = "" } = {})
     body: JSON.stringify({ tmdb_id: tmdbId }),
   })
     .then(r => r.ok ? r.json() : r.json().then(d => Promise.reject(d.detail || "Error")))
-    .then(data => _fillDetailVersions(data))
+    .then(data => { state._lastConfirmData = data; _fillDetailVersions(data); })
     .catch(err => {
       const el = document.getElementById("detail-versions");
       if (el) el.innerHTML = `<p style="color:var(--danger);padding:16px 0">${esc(String(err))}</p>`;
@@ -758,6 +758,8 @@ function _fillDetailVersions(confirmData) {
   let heading = "";
   if (!ipt.configured) {
     heading = "Versions";
+  } else if (ipt.skipped) {
+    heading = "Versions";
   } else if (inPlex && filtered.length === 0 && allRes.length > 0) {
     heading = "Available Versions";
   } else if (inPlex && filtered.length > 0) {
@@ -772,6 +774,11 @@ function _fillDetailVersions(confirmData) {
   let rowsHtml = "";
   if (!ipt.configured) {
     rowsHtml = `<p class="detail-ipt-note">IPTorrents is not configured.</p>`;
+  } else if (ipt.skipped) {
+    rowsHtml = `<p class="detail-ipt-note" style="display:flex;align-items:center;gap:10px;margin:0">
+      Already at 4K.
+      <button class="btn-load-ipt" onclick="loadIptOnDemand('${esc(imdbId)}', this)">Load upgrade options</button>
+    </p>`;
   } else if (rows.length === 0) {
     rowsHtml = `<p class="detail-ipt-note">No results found on IPTorrents.</p>`;
   } else {
@@ -810,6 +817,25 @@ function _fillDetailVersions(confirmData) {
 
 function closeDetail() {
   document.getElementById("detail-overlay")?.remove();
+}
+
+async function loadIptOnDemand(imdbId, btn) {
+  btn.disabled = true;
+  btn.textContent = "Loading…";
+  try {
+    const res = await fetch(`/api/movies/ipt?imdb_id=${encodeURIComponent(imdbId)}`);
+    if (!res.ok) throw new Error(await res.text());
+    const iptData = await res.json();
+    // Patch the cached confirmData so _fillDetailVersions renders normally
+    if (state._lastConfirmData) {
+      state._lastConfirmData.ipt = iptData;
+      _fillDetailVersions(state._lastConfirmData);
+    }
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "Load upgrade options";
+    toast("Failed to load IPT: " + err.message, "error");
+  }
 }
 
 async function grabTorrent(torrentUrl, torrentTitle, imdbId, btn) {
