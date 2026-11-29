@@ -83,6 +83,18 @@ _VIDEO_EXTS = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".wmv"}
 _MAX_FILES  = 2000
 
 
+def _needs_upgrade(plex_rank: int, ipt_best_res: str | None) -> bool:
+    """Show upgrade badge only when a genuinely better version exists on IPT."""
+    from ..services import plex as plex_svc
+    if plex_rank >= plex_svc.TARGET_RANK:
+        return False  # already at target
+    if ipt_best_res is None:
+        return True   # never searched — assume upgrade may exist
+    key = ipt_best_res.lower().replace("p", "")  # "2160p" → "2160", "1080p" → "1080"
+    ipt_rank = plex_svc.RESOLUTION_RANK.get(key, 0)
+    return ipt_rank > plex_rank
+
+
 def _norm(s: str) -> str:
     s = s.lower()
     s = re.sub(
@@ -169,6 +181,9 @@ def library_movies():
         db_tmdb_ids: dict[str, int | None] = {
             ms.imdb_id: ms.tmdb_id for ms in ms_rows if ms.imdb_id
         }
+        ipt_best_res: dict[str, str | None] = {
+            ms.imdb_id: ms.ipt_best_res for ms in ms_rows if ms.imdb_id
+        }
 
         # Active jobs for movies
         active_jobs = db.query(Job).filter(
@@ -210,7 +225,7 @@ def library_movies():
                 "resolution_rank": res_rank,
                 "poster_url": poster_url,
                 "status": "in_library",
-                "needs_upgrade": res_rank < plex_svc.TARGET_RANK,
+                "needs_upgrade": _needs_upgrade(res_rank, ipt_best_res.get(imdb_id)),
                 "job": None,
             })
 
