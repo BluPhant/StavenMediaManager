@@ -132,6 +132,38 @@ def parse_query(q: str) -> dict:
     }
 
 
+def normalize_title(s: str) -> str:
+    s = re.sub(r"[\u2018\u2019']", "", s.lower())
+    s = " ".join(re.sub(r"[^a-z0-9]+", " ", s).split())
+    return s[4:] if s.startswith("the ") else s
+
+
+def parse_release_name(name: str) -> tuple[str, str | None]:
+    """Split a release name into (normalized title, year). 'Violent Night 2022 UHD…' → ('violent night', '2022')."""
+    toks = [t for t in re.sub(r"[._()\[\]]+", " ", name).split() if t]
+    head: list[str] = []
+    for t in toks:
+        if _YEAR_RE.match(t) or not _KNOWN_RELEASE_RE.match(t):
+            head.append(t)
+        else:
+            break
+    # Trailing year tokens in the head are the release year; earlier ones belong to the title
+    year = None
+    if len(head) > 1 and _YEAR_RE.match(head[-1]):
+        year = head.pop()
+    return normalize_title(" ".join(head)), year
+
+
+def release_matches_film(name: str, film_title: str, film_year: int | None) -> bool:
+    """Exact title match, and release year (if present) within 1 year of the film's."""
+    rel_title, rel_year = parse_release_name(name)
+    if not rel_title or rel_title != normalize_title(film_title):
+        return False
+    if rel_year and film_year and abs(int(rel_year) - int(film_year)) > 1:
+        return False
+    return True
+
+
 def build_search_cascade(q: str) -> tuple[list[str], str | None]:
     """
     Return (ordered_query_list, detected_year).
@@ -462,7 +494,9 @@ def _parse_int_from_text(text: str, pattern: str) -> int:
 def _title_matches(title: str, words: list[str]) -> bool:
     """Return True if every word in *words* appears in *title* (case-insensitive)."""
     tl = title.lower().replace("'", "").replace("'", "")
-    return all(w in tl for w in words)
+    tokens = set(re.findall(r"[a-z0-9]+", tl))
+    # Numeric words must match a whole token, else "2" matches inside "2022"
+    return all((w in tokens) if w.isdigit() else (w in tl) for w in words)
 
 
 def _parse_size_from_text(text: str) -> int:

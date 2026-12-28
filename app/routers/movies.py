@@ -699,8 +699,9 @@ def _search_ipt(imdb_id: str, runtime_minutes: int = 120,
     - best:         top-scored result from the filtered set
     - filtered_by_quality: True when upgrade filter is active
 
-    Falls back to a title+year text search if the IMDB ID lookup returns 0
-    results — this handles torrents that IPT hasn't indexed under the IMDB ID.
+    Falls back to an exact title+year release-name match (never recommended) when IPT has
+    nothing under the IMDB ID; loose text matching is not used because it can match a
+    different film (e.g. "Violent Night 2" vs "Violent Night 2022").
     """
     from ..services.iptorrents import IPTorrentsClient
     ipt = IPTorrentsClient()
@@ -725,26 +726,20 @@ def _search_ipt(imdb_id: str, runtime_minutes: int = 120,
         cam_only    = bool(raw) and len(cam_results) == len(raw)
         raw         = [r for r in raw if not _is_lowq(r)]
         search_method = "imdb"
+        title_fallback = False
         if not raw and title:
-            # IPT didn’t return results for the IMDB ID — fall back to title search.
-            # Some torrents aren’t tagged with their IMDB ID in IPT’s index.
-            # Apostrophes removed (not replaced with space): "Ocean’s" → "Oceans".
-            clean_title = title.replace("’", "").replace("’", "")
-            clean_title = " ".join(re.sub(r"[^\w\s]", " ", clean_title).split())
-            # Try title+year first; if year mismatch prevents a match, retry title-only.
-            for q in ([f"{clean_title} {year}", clean_title] if year else [clean_title]):
-                raw = ipt.search(query=q, category="movies", limit=100)
-                raw = [r for r in raw if not _YIFY_RE.search(r.title)]
-                found_cams = [r for r in raw if _is_lowq(r)]
-                if not cam_results:
-                    cam_results = found_cams
-                if not cam_only:
-                    cam_only = bool(raw) and len(found_cams) == len(raw)
-                raw = [r for r in raw if not _is_lowq(r)]
-                if raw:
-                    logger.info(f"IPT title fallback ‘{q}’: {len(raw)} results")
-                    break
-            search_method = "title"
+            # Not tagged with the IMDB ID on IPT. Text-search, then keep only releases whose
+            # parsed title/year exactly match this film (so "Violent Night 2" ≠ "Violent Night 2022").
+            from ..services.iptorrents import release_matches_film
+            q = " ".join(re.sub(r"[^\w\s]", " ", title.replace("\u2019", "").replace("'", "")).split())
+            cands = [r for r in ipt.search(query=q, category="movies", limit=100)
+                     if not _YIFY_RE.search(r.title) and release_matches_film(r.title, title, year)]
+            if not cam_results:
+                cam_results = [r for r in cands if _is_lowq(r)]
+            raw = [r for r in cands if not _is_lowq(r)]
+            if raw:
+                search_method, title_fallback = "title", True
+                logger.info(f"IPT strict title fallback '{q}': {len(raw)} results for {imdb_id}")
         if not raw and tmdb_id:
             # Last resort: check the 5-min browse cache for releases we already saw.
             # Handles new uploads not yet indexed by IMDB ID on IPT.
@@ -769,11 +764,13 @@ def _search_ipt(imdb_id: str, runtime_minutes: int = 120,
             filtered = scored
 
         best_pool = filtered if filtered else scored
-        best      = best_pool[0] if best_pool else None
+        # Title-matched (unverified) results are never auto-recommended
+        best      = best_pool[0] if best_pool and not title_fallback else None
 
         return {
             "configured":              True,
             "search_method":           search_method,
+            "unverified":              title_fallback,
             "results":                 [_serialize_ipt(r, runtime_minutes) for r in filtered],
             "all_results":             [_serialize_ipt(r, runtime_minutes) for r in scored],
             "best":                    _serialize_ipt(best, runtime_minutes) if best else None,
