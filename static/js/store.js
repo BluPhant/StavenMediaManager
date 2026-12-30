@@ -962,6 +962,29 @@ function updateActivityBtn() {
   $activityBtn.classList.toggle("has-active", hasActive);
   $activityCount.textContent = hasActive ? total : "";
   $activityCount.style.display = hasActive ? "" : "none";
+  updateSyncBtn(activeJobs.some(j => j.type === "sync"));
+}
+
+function updateSyncBtn(syncing) {
+  const btn = document.getElementById("sync-btn");
+  btn.disabled = syncing;
+  btn.textContent = syncing ? "Syncing…" : "Sync now";
+}
+
+async function triggerSync() {
+  updateSyncBtn(true);
+  try {
+    const res = await fetch("/api/sources/sync", { method: "POST" });
+    // 409 means a sync is already running, which the next poll will show
+    if (!res.ok && res.status !== 409) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `HTTP ${res.status}`);
+    }
+    await pollJobs();
+  } catch (err) {
+    updateSyncBtn(false);
+    toast("Sync failed: " + err.message, "error");
+  }
 }
 
 function refreshDownloadingCards() {
