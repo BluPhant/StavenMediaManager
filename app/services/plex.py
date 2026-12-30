@@ -31,6 +31,7 @@ TARGET_RANK = 4  # 2160p / 4K
 _movie_section_id: str | None = None   # cached after first successful lookup
 _tv_section_id:    str | None = None   # cached after first successful lookup
 _library_cache:   dict | None = None   # {imdb_id: {...}}
+_unlinked_cache: list[dict] = []
 _library_cache_at: float = 0.0
 _CACHE_TTL = 60.0  # seconds
 
@@ -155,9 +156,15 @@ def _get_section_id(plex_type: str) -> str | None:
     return None
 
 
+def get_unlinked() -> list[dict]:
+    """Movies Plex has that carry no IMDB ID (custom cuts, home rips)."""
+    _get_library()
+    return _unlinked_cache
+
+
 def _get_library() -> dict[str, dict]:
     """Return full movie library dict (cached 60s).  {imdb_id → metadata}"""
-    global _library_cache, _library_cache_at
+    global _library_cache, _library_cache_at, _unlinked_cache
     now = time.monotonic()
     if _library_cache is not None and (now - _library_cache_at) < _CACHE_TTL:
         return _library_cache
@@ -179,10 +186,9 @@ def _get_library() -> dict[str, dict]:
             data = json.loads(resp.read().decode())
 
         lib: dict[str, dict] = {}
+        unlinked: list[dict] = []
         for item in data.get("MediaContainer", {}).get("Metadata", []):
             imdb_id = _extract_imdb_id(item)
-            if not imdb_id:
-                continue
             resolution = plex_path = size_bytes = None
             for media in item.get("Media", []):
                 resolution = media.get("videoResolution")
@@ -197,7 +203,7 @@ def _get_library() -> dict[str, dict]:
                 f"?X-Plex-Token={settings.plex_token}"
                 if rating_key and settings.plex_url and settings.plex_token else None
             )
-            lib[imdb_id] = {
+            entry = {
                 "title":       item.get("title", ""),
                 "title_sort":  item.get("titleSort") or item.get("title", ""),
                 "year":        item.get("year"),
@@ -208,8 +214,16 @@ def _get_library() -> dict[str, dict]:
                 "thumb_url":   thumb_url,
                 "added_at":    item.get("addedAt"),
             }
+            if imdb_id:
+                lib[imdb_id] = entry
+            else:
+                # Without artwork Plex's thumb URL 404s, so let the UI draw a placeholder
+                if not item.get("thumb"):
+                    entry["thumb_url"] = None
+                unlinked.append(entry)
 
         _library_cache    = lib
+        _unlinked_cache   = unlinked
         _library_cache_at = now
         logger.info(f"Plex library cached: {len(lib)} movies")
         return lib

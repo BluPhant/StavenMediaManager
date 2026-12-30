@@ -30,8 +30,10 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
-from ..models import MovieMatch, MovieSearch, UpgradeReview
+from ..models import Job, MovieMatch, MovieSearch, UpgradeReview
+from ..services import job_manager
 from ..services import plex as plex_svc
+from ..services.mover import dest_subdir
 from ..services.movies import clean_for_search, get_tmdb_details, search_tmdb
 
 logger = logging.getLogger(__name__)
@@ -930,3 +932,76 @@ def _serialize_match(m: MovieMatch) -> dict:
         "poster_url":     m.poster_url,
         "overview":       m.overview,
     }
+
+
+# ── Needs-a-match: incoming movie folders that haven't been filed ─────────────
+
+_VIDEO_EXT = (".mkv", ".mp4", ".avi", ".m4v", ".ts")
+
+
+class ManualMoveRequest(BaseModel):
+    category: str
+    item_name: str
+    title: str
+    year: int | None = None
+
+
+def _incoming_movie_items():
+    """Yield (category, item_name, path, files) for each complete incoming movie folder."""
+    for category in ("movies", "movie"):
+        root = os.path.join(settings.incoming_dir, category)
+        if not os.path.isdir(root):
+            continue
+        for name in sorted(os.listdir(root)):
+            path = os.path.join(root, name)
+            files = [os.path.join(d, f) for d, _, fs in os.walk(path) for f in fs]
+            if files and not any(re.search(r"\.part\d+$", f) for f in files):
+                yield category, name, path, files
+
+
+@router.get("/unmatched")
+def unmatched_items(db: Session = Depends(get_db)):
+    busy = {j.source_path for j in db.query(Job).filter(Job.status.in_(["pending", "running"]))}
+    return [
+        {
+            "category":  category,
+            "item_name": name,
+            "size_gb":   round(sum(os.path.getsize(f) for f in files) / 1024 ** 3, 1),
+        }
+        for category, name, path, files in _incoming_movie_items()
+        if path not in busy
+    ]
+
+
+@router.post("/manual-move", status_code=201)
+def manual_move(req: ManualMoveRequest, db: Session = Depends(get_db)):
+    """File an item under a custom name (no TMDB/IMDB ID). Never touches an existing folder."""
+    item = next((i for i in _incoming_movie_items()
+                 if i[0] == req.category and i[1] == req.item_name), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="Incoming item not found or still downloading.")
+    _, _, path, _ = item
+
+    title = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", req.title).split()).strip(". ")
+    if not title:
+        raise HTTPException(status_code=400, detail="Enter a title.")
+    formatted = f"{title} ({req.year})" if req.year else title
+
+    if os.path.exists(os.path.join(settings.media_dir, dest_subdir(req.category), formatted)):
+        raise HTTPException(status_code=409, detail=f"'{formatted}' already exists — choose another name.")
+    if db.query(Job).filter(Job.status.in_(["pending", "running"]),
+                            (Job.source_path == path) | (Job.type == "sync")).first():
+        raise HTTPException(status_code=409, detail="A sync or move is running — try again shortly.")
+
+    videos = [f for f in os.listdir(path) if f.lower().endswith(_VIDEO_EXT)]
+    if len(videos) == 1:
+        ext = os.path.splitext(videos[0])[1]
+        os.rename(os.path.join(path, videos[0]), os.path.join(path, formatted + ext))
+
+    job = Job(type="move", category=req.category, item_name=req.item_name,
+              source_path=path, status="pending", progress=0)
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    job_manager.submit_move(job.id, path, formatted, req.category, imdb_id="")
+    return job

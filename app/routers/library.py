@@ -230,6 +230,24 @@ def library_movies():
                 "job": None,
             })
 
+        # Plex movies with no IMDB ID: show them, but with no search/upgrade features
+        for entry in plex_svc.get_unlinked():
+            resolution = entry.get("resolution")
+            items.append({
+                "imdb_id": "",
+                "tmdb_id": None,
+                "title": entry.get("title", ""),
+                "title_sort": entry.get("title_sort") or entry.get("title", ""),
+                "year": entry.get("year"),
+                "added_at": entry.get("added_at"),
+                "resolution": resolution,
+                "resolution_rank": plex_svc.RESOLUTION_RANK.get(str(resolution).lower(), 0) if resolution else 0,
+                "poster_url": entry.get("thumb_url"),
+                "status": "in_library",
+                "needs_upgrade": False,
+                "job": None,
+            })
+
         # Downloading items not yet in Plex
         for item_name, job_info in jobs_by_name.items():
             match = matches.get(item_name)

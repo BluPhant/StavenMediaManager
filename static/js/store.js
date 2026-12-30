@@ -923,6 +923,11 @@ async function openMovieCard(card) {
     } catch (_) {}
   }
 
+  if (!imdbId && !tmdbId) {
+    toast(`${title} is on Plex but has no IMDB ID, so there are no details to show`);
+    return;
+  }
+
   if (!tmdbId) {
     toast("TMDB ID not found — try again in a moment", "error");
     return;
@@ -1016,6 +1021,93 @@ function openDrawer() {
   $drawer.classList.add("open");
   $drawerOverlay.classList.add("visible");
   renderDrawer();
+  loadUnmatched();
+}
+
+// ── Needs a match ─────────────────────────────────────────────────────────────
+// Kept outside drawer-body, which re-renders every poll and would wipe the inputs.
+
+async function loadUnmatched() {
+  const box = document.getElementById("unmatched");
+  const res = await fetch("/api/movies/unmatched");
+  const items = res.ok ? await res.json() : [];
+  box.innerHTML = items.length ? `<div class="drawer-section-label">Needs a match</div>` : "";
+  items.forEach(item => box.appendChild(unmatchedCard(item)));
+}
+
+function unmatchedCard(item) {
+  const card = document.createElement("div");
+  card.className = "job-item";
+  card.innerHTML = `
+    <div class="job-row1"><span class="job-name">${esc(item.item_name)}</span><span class="job-msg">${item.size_gb} GB</span></div>
+    <div class="um-row">
+      <input class="um-title" type="text" placeholder="Title">
+      <input class="um-year" type="number" placeholder="Year">
+    </div>
+    <div class="um-row">
+      <button class="btn-sync um-search">Search TMDB</button>
+      <button class="btn-sync um-custom">Use custom name</button>
+    </div>
+    <div class="um-results"></div>`;
+  const title = card.querySelector(".um-title");
+  const year = card.querySelector(".um-year");
+  title.value = item.item_name.replace(/\.(mkv|mp4|avi)$/i, "").replace(/[._]/g, " ");
+
+  card.querySelector(".um-search").onclick = () => unmatchedSearch(card, item, title.value.trim(), year.value);
+  card.querySelector(".um-custom").onclick = () => unmatchedMove(async () => {
+    await postJson("/api/movies/manual-move", {
+      category: item.category, item_name: item.item_name,
+      title: title.value, year: year.value ? Number(year.value) : null,
+    });
+  });
+  return card;
+}
+
+async function unmatchedSearch(card, item, query, year) {
+  const out = card.querySelector(".um-results");
+  if (!query) return;
+  out.textContent = "Searching…";
+  const res = await fetch(`/api/movies/search?q=${encodeURIComponent(query)}${year ? `&year=${year}` : ""}`);
+  const results = res.ok ? await res.json() : [];
+  out.textContent = results.length ? "Picking a film replaces any copy you already have (kept for review)." : "No TMDB results.";
+  results.slice(0, 6).forEach(m => {
+    const btn = document.createElement("button");
+    btn.className = "um-result";
+    btn.textContent = m.year ? `${m.title} (${m.year})` : m.title;
+    btn.onclick = () => unmatchedMove(async () => {
+      const name = btn.textContent.replace(/[<>:"/\\|?*]/g, " ").replace(/\s+/g, " ").trim();
+      await postJson("/api/movies/match", {
+        category: item.category, item_name: item.item_name, tmdb_id: m.tmdb_id,
+        title: m.title, year: m.year, poster_url: m.poster_url, overview: m.overview,
+        formatted_name: name,
+      });
+      await postJson("/api/jobs/move", { category: item.category, item_name: item.item_name });
+    });
+    out.appendChild(btn);
+  });
+}
+
+async function postJson(url, body) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+}
+
+async function unmatchedMove(action) {
+  try {
+    await action();
+    toast("Move started");
+    await pollJobs();
+    await loadUnmatched();
+  } catch (err) {
+    toast("Move failed: " + err.message, "error");
+  }
 }
 
 function closeDrawer() {
